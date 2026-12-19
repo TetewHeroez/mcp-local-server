@@ -1,7 +1,7 @@
 [project]
 name = "mcp-local-server"
 version = "0.1.0"
-description = "Add your description here"
+description = "FastMCP server for local file management on Windows"
 readme = "README.md"
 authors = [
     { name = "TetewHeroez", email = "teosofihidayahagung@gmail.com" }
@@ -9,7 +9,9 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "fastmcp>=4.2.10",
+    "pypdf>=7.4.2",
     "python-dotenv>=1.2.4",
+    "send2trash>=2.2.0",
 ]
 
 [project.scripts]
