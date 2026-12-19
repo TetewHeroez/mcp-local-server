@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MCP Local Editor</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        font-family:
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          sans-serif;
+        background: #0f1117;
+        color: #e6edf3;
+        height: 100vh;
+        display: flex;
+        overflow: hidden;
+      }
+      aside {
+        width: 320px;
+        min-width: 260px;
+        background: #161b22;
+        border-right: 1px solid #262c36;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      .section {
+        padding: 14px;
+        border-bottom: 1px solid #262c36;
+      }
+      .section.grow {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border-bottom: none;
+      }
+      .label-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      h2 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #8b949e;
+      }
+      .input-row {
+        display: flex;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      input[type="text"] {
+        flex: 1;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        color: #e6edf3;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font-size: 12px;
+        outline: none;
+      }
+      input[type="text"]:focus {
+        border-color: #58a6ff;
+      }
+      button {
+        background: #21262d;
+        color: #e6edf3;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #30363d;
+      }
+      button.primary {
+        background: #238636;
+        border-color: #2ea043;
+      }
+      button.primary:hover {
+        background: #2ea043;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .list {
+        list-style: none;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dir-item,
+      .file-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .dir-item:hover,
+      .file-item:hover {
+        background: #21262d;
+      }
+      .file-item.active,
+      .dir-item.active {
+        background: #1f6feb33;
+        color: #79c0ff;
+      }
+      .truncate {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1;
+      }
+      .remove-btn {
+        padding: 2px 6px;
+        font-size: 11px;
+        color: #f85149;
+        background: transparent;
+        border: none;
+      }
+      .remove-btn:hover {
+        background: #f8514922;
+      }
+      .cwd {
+        font-size: 11px;
+        color: #8b949e;
+        margin-bottom: 8px;
+        word-break: break-all;
+      }
+      main {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+      }
+      header {
+        padding: 12px 16px;
+        border-bottom: 1px solid #262c36;
+        background: #161b22;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .file-title {
+        font-size: 13px;
+        color: #c9d1d9;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .status {
+        font-size: 12px;
+        color: #8b949e;
+      }
+      .status.error {
+        color: #f85149;
+      }
+      .status.ok {
+        color: #3fb950;
+      }
+      textarea {
+        flex: 1;
+        width: 100%;
+        background: #0f1117;
+        color: #e6edf3;
+        border: none;
+        padding: 16px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 14px;
+        line-height: 1.6;
+        resize: none;
+        outline: none;
+      }
+      .empty {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #6e7681;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <div class="section">
+        <div class="label-row">
+          <h2>Folder Izin</h2>
+        </div>
+        <div class="input-row">
+          <input
+            id="newDirInput"
+            type="text"
+            placeholder="C:\Users\teoso\Documents\..."
+          />
+          <button id="addDirBtn">Tambah</button>
+        </div>
+        <ul id="allowedList" class="list" style="max-height: 160px"></ul>
+      </div>
+      <div class="section grow">
+        <div class="label-row">
+          <h2>Explorer</h2>
+          <button id="newFileBtn" disabled>+ File</button>
+        </div>
+        <div id="cwdLabel" class="cwd">Pilih folder izin di atas</div>
+        <ul id="fileList" class="list"></ul>
+      </div>
+    </aside>
+
+    <main>
+      <header>
+        <div id="fileTitle" class="file-title">Belum ada file dibuka</div>
+        <div class="actions">
+          <span id="statusText" class="status"></span>
+          <button id="saveBtn" class="primary" disabled>Simpan (Ctrl+S)</button>
+        </div>
+      </header>
+      <div id="emptyState" class="empty">
+        Pilih file di sebelah kiri untuk mulai mengedit
+      </div>
+      <textarea id="editor" spellcheck="false" style="display: none"></textarea>
+    </main>
+
+    <script>
+      let currentDir = "";
+      let activeFile = "";
+      let isDirty = false;
+
+      const allowedList = document.getElementById("allowedList");
+      const fileList = document.getElementById("fileList");
+      const cwdLabel = document.getElementById("cwdLabel");
+      const newDirInput = document.getElementById("newDirInput");
+      const addDirBtn = document.getElementById("addDirBtn");
+      const newFileBtn = document.getElementById("newFileBtn");
+      const fileTitle = document.getElementById("fileTitle");
+      const statusText = document.getElementById("statusText");
+      const saveBtn = document.getElementById("saveBtn");
+      const editor = document.getElementById("editor");
+      const emptyState = document.getElementById("emptyState");
+
+      function setStatus(msg, type = "") {
+        statusText.textContent = msg;
+        statusText.className = "status " + type;
+      }
+
+      function markDirty(dirty) {
+        isDirty = dirty;
+        saveBtn.disabled = !activeFile;
+        if (dirty) {
+          setStatus("Belum disimpan");
+        }
+      }
+
+      async function api(url, options = {}) {
+        const res = await fetch(url, options);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Terjadi kesalahan");
+        return data;
+      }
+
+      async function loadAllowedDirs() {
+        try {
+          const data = await api("/api/allowed-dirs");
+          allowedList.innerHTML = "";
+          data.dirs.forEach((dirPath) => {
+            const li = document.createElement("li");
+            li.className =
+              "dir-item" + (currentDir === dirPath ? " active" : "");
+
+            const span = document.createElement("span");
+            span.className = "truncate";
+            span.textContent = dirPath;
+            span.title = dirPath;
+            span.addEventListener("click", () => openDir(dirPath));
+
+            const rm = document.createElement("button");
+            rm.className = "remove-btn";
+            rm.textContent = "×";
+            rm.title = "Hapus dari izin";
+            rm.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              try {
+                await api("/api/allowed-dirs", {
+                  method: "DELETE",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ path: dirPath }),
+                });
+                setStatus("Folder dihapus dari .env", "ok");
+                await loadAllowedDirs();
+              } catch (err) {
+                setStatus(err.message, "error");
+              }
+            });
+
+            li.appendChild(span);
+            li.appendChild(rm);
+            allowedList.appendChild(li);
+          });
+
+          if (!currentDir && data.dirs.length > 0) {
+            await openDir(data.dirs[0]);
+          }
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function openDir(dirPath) {
+        try {
+          const data = await api(
+            "/api/list?path=" + encodeURIComponent(dirPath),
+          );
+          currentDir = data.path;
+          cwdLabel.textContent = currentDir;
+          newFileBtn.disabled = false;
+          fileList.innerHTML = "";
+
+          if (data.parent) {
+            const back = document.createElement("li");
+            back.className = "file-item";
+            back.textContent = "..";
+            back.addEventListener("click", () => openDir(data.parent));
+            fileList.appendChild(back);
+          }
+
+          data.items.forEach((item) => {
+            const li = document.createElement("li");
+            li.className =
+              "file-item" + (activeFile === item.path ? " active" : "");
+            const span = document.createElement("span");
+            span.className = "truncate";
+            span.textContent =
+              (item.type === "dir" ? "[DIR] " : "") + item.name;
+            span.title = item.path;
+            li.appendChild(span);
+
+            li.addEventListener("click", () => {
+              if (item.type === "dir") openDir(item.path);
+              else openFile(item.path);
+            });
+            fileList.appendChild(li);
+          });
+
+          await refreshAllowedHighlight();
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function refreshAllowedHighlight() {
+        Array.from(allowedList.children).forEach((li) => {
+          const path = li.firstChild.title;
+          li.className = "dir-item" + (currentDir === path ? " active" : "");
+        });
+      }
+
+      async function openFile(filePath) {
+        if (isDirty && !confirm("Perubahan belum disimpan. Tetap pindah file?"))
+          return;
+        try {
+          const data = await api(
+            "/api/file?path=" + encodeURIComponent(filePath),
+          );
+          activeFile = data.path;
+          fileTitle.textContent = activeFile;
+          editor.value = data.content;
+          emptyState.style.display = "none";
+          editor.style.display = "block";
+          markDirty(false);
+          setStatus("File dimuat", "ok");
+          Array.from(fileList.children).forEach((li) => {
+            const span = li.firstChild;
+            if (span && span.title) {
+              li.className =
+                "file-item" + (span.title === activeFile ? " active" : "");
+            }
+          });
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      async function saveFile() {
+        if (!activeFile) return;
+        try {
+          await api("/api/file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: activeFile, content: editor.value }),
+          });
+          markDirty(false);
+          setStatus("Tersimpan", "ok");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
+      addDirBtn.addEventListener("click", async () => {
+        const val = newDirInput.value.trim();
+        if (!val) return;
+        try {
+          await api("/api/allowed-dirs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: val }),
+          });
+          newDirInput.value = "";
+          setStatus("Folder ditambahkan ke .env", "ok");
+          await loadAllowedDirs();
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      });
+
+      newFileBtn.addEventListener("click", async () => {
+        if (!currentDir) return;
+        const name = prompt("Nama file baru (contoh: catatan.txt):");
+        if (!name || !name.trim()) return;
+        const fullPath =
+          currentDir.replace(/[\\\/]+$/, "") + "\\" + name.trim();
+        try {
+          await api("/api/file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: fullPath, content: "" }),
+          });
+          await openDir(currentDir);
+          await openFile(fullPath);
+          setStatus("File baru dibuat", "ok");
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      });
+
+      saveBtn.addEventListener("click", saveFile);
+      editor.addEventListener("input", () => markDirty(true));
+      editor.addEventListener("keydown", (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          const start = editor.selectionStart;
+          const end = editor.selectionEnd;
+          editor.value =
+            editor.value.substring(0, start) +
+            "  " +
+            editor.value.substring(end);
+          editor.selectionStart = editor.selectionEnd = start + 2;
+          markDirty(true);
+        }
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          if (activeFile) saveFile();
+        }
+      });
+
+      loadAllowedDirs();
+    </script>
+  </body>
+</html>
