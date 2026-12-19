@@ -1,48 +1,48 @@
 # MCP Local Server
 
-MCP server berbasis [FastMCP](https://github.com/jlowin/fastmcp) untuk mengelola file lokal melalui klien yang mendukung Model Context Protocol (MCP). Proyek ini ditujukan terutama untuk Windows dan menyediakan server HTTP MCP serta Web UI lokal.
+A Windows-focused [FastMCP](https://github.com/jlowin/fastmcp) server for managing local files through clients that support the Model Context Protocol (MCP). The project provides an HTTP MCP server and a local web UI.
 
-Server membatasi akses MCP ke folder dalam `ALLOWED_DIRS`, menolak pola file sensitif, dan membatasi pembacaan teks hingga 2 MB. `read_pdf` mengekstrak maksimal 20 halaman per panggilan.
+MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, text reads are limited to 2 MB, and `read_pdf` extracts up to 20 pages per request.
 
-## Fitur
+## Features
 
-- Tools MCP untuk melihat folder, membaca dan mengubah teks, mencari file, membaca PDF, memindahkan file, dan mengirim item ke Recycle Bin.
-- Web UI lokal untuk menjelajah dan mengelola folder yang diizinkan.
-- Cloudflare Named Tunnel untuk akses MCP jarak jauh dan PM2 untuk mengelola proses server serta tunnel.
+- Fourteen MCP tools for listing, reading, editing, searching, copying, hashing, moving, and managing files and directories.
+- A local web UI for browsing and managing allowed directories.
+- Cloudflare Named Tunnel and PM2 deployment for remote MCP access and process management.
 
-## Susunan proyek
+## Project structure
 
-`server.py` tetap menjadi entry point PM2. Konfigurasi, validasi keamanan, dan tools dikelompokkan berdasarkan tanggung jawab tanpa membuat satu file untuk setiap tool:
+`server.py` remains the PM2 entry point. Configuration, security, and tools are grouped by responsibility without creating a separate file for every tool:
 
-| File | Kegunaan |
+| File | Purpose |
 | --- | --- |
-| `server.py` | Inisialisasi FastMCP, registrasi tools, dan menjalankan server |
-| `config.py` | Konfigurasi environment, hot-reload folder izin, dan batas ukuran |
-| `security.py` | Validasi path, blacklist file sensitif, serta helper baca-tulis teks |
-| `tools/files.py` | Tools operasi file dan direktori |
-| `tools/search.py` | Tools pencarian dan pohon direktori |
-| `tools/pdf.py` | Tool ekstraksi PDF |
-| `tools/__init__.py` | Registrasi semua kelompok tools |
-| `ui.py`, `ui.html` | Web UI lokal |
-| `pyproject.toml`, `uv.lock` | Metadata dan dependency Python yang dikunci |
-| `.env.example` | Contoh konfigurasi lokal |
-| `launcher.js` | Penerus output dan sinyal proses untuk PM2 |
-| `ecosystem.config.example.js` | Contoh konfigurasi proses PM2 dan Cloudflare Tunnel |
+| `server.py` | Initializes FastMCP, registers tools, and starts the server |
+| `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
+| `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
+| `tools/files.py` | File and directory operation tools |
+| `tools/search.py` | Search and directory-tree tools |
+| `tools/pdf.py` | PDF text extraction tool |
+| `tools/__init__.py` | Registers tool groups |
+| `ui.py`, `ui.html` | Local web UI |
+| `pyproject.toml`, `uv.lock` | Project metadata and locked Python dependencies |
+| `.env.example` | Local configuration template |
+| `launcher.js` | Forwards process output and signals for PM2 |
+| `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
 
-File `.env` dan `ecosystem.config.js` dibuat lokal dari contoh dan tidak dilacak Git. `launcher.js` tidak memiliki dependency Node tambahan, tetapi PM2 tetap wajib dipasang secara global untuk deployment.
+Create `.env` and `ecosystem.config.js` locally from their examples; both local files are ignored by Git. `launcher.js` has no additional Node.js dependencies, but PM2 must be installed globally for deployment.
 
-## Persyaratan
+## Requirements
 
 - Windows 10/11
-- Python 3.11 atau lebih baru
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) untuk mengelola environment dan dependency Python
-- [Node.js LTS dan npm](https://nodejs.org/en/download) untuk menjalankan PM2
-- PM2 untuk mengelola proses server dan tunnel
-- `cloudflared` untuk menjalankan Cloudflare Named Tunnel
+- Python 3.11 or later
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for Python environments and dependencies
+- [Node.js LTS and npm](https://nodejs.org/en/download) for PM2
+- PM2 for managing the server and tunnel processes
+- `cloudflared` for the Cloudflare Named Tunnel
 
-## Clone dan jalankan secara lokal
+## Clone and configure
 
-Di PowerShell:
+Run these commands in PowerShell:
 
 ```powershell
 git clone https://github.com/TetewHeroez/mcp-local-server.git
@@ -52,68 +52,71 @@ Copy-Item .env.example .env
 npm install --global pm2
 ```
 
-`uv sync` membuat virtual environment `.venv` dan memasang dependency yang tercatat di `pyproject.toml` serta `uv.lock` (FastMCP, pypdf, python-dotenv, dan send2trash). Untuk proyek ini, gunakan `uv sync`; tidak perlu membuat `requirements.txt` atau menjalankan `pip install`.
+`uv sync` creates `.venv` and installs the dependencies listed in `pyproject.toml` and `uv.lock` (FastMCP, pypdf, python-dotenv, and send2trash). Use `uv sync`; you do not need a `requirements.txt` or `pip install`.
 
-Proyek ditandai `package = false`, jadi `uv` mengelola environment dan dependency saja; jalankan aplikasi dari source dengan `uv run python server.py`.
+The project sets `package = false`, so `uv` manages only the environment and dependencies. Run the application from the source with `uv run python server.py`.
 
-Pastikan Node.js/npm dan `cloudflared` sudah terpasang sebelum menjalankan deployment PM2. Instalasi `cloudflared` untuk Windows tersedia di [dokumentasi Cloudflare](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
+Install Node.js/npm and `cloudflared` before deploying with PM2. Cloudflare's [Windows installation instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) cover `cloudflared`.
 
-Edit `.env` dan sesuaikan setidaknya:
+Edit `.env` and configure at least:
 
-- `ALLOWED_DIRS`: satu atau beberapa folder yang boleh dikelola, dipisahkan dengan `;`. Gunakan folder milik sendiri dan pastikan folder tersebut tersedia.
-- `MCP_PATH`: ganti placeholder dengan path acak yang sulit ditebak.
-- `MCP_ALLOWED_HOSTS`: sesuaikan host lokal yang digunakan klien MCP. Tambahkan hostname publik hanya jika memakai tunnel.
+- `ALLOWED_DIRS`: one or more existing directories the server may manage, separated by `;`.
+- `READ_ONLY_DIRS`: optional directories that MCP tools may read but never modify, separated by `;`. All descendants inherit read-only access. Leave empty to keep all allowed directories writable.
+- `MCP_PATH`: replace the placeholder with a random, hard-to-guess path.
+- `MCP_ALLOWED_HOSTS`: set the local hosts used by your MCP client. Add the public hostname only when using the tunnel.
 
-Untuk menguji server secara langsung di komputer lokal:
+## Run locally
+
+To test the server directly:
 
 ```powershell
 uv run python server.py
 ```
 
-Secara default server mendengarkan pada `127.0.0.1:8000`. Endpoint MCP adalah `http://127.0.0.1:8000` diikuti nilai `MCP_PATH` dari `.env`. Masukkan URL tersebut sebagai server MCP bertipe HTTP/Streamable HTTP di klien MCP pilihan Anda.
+By default, the server listens on `127.0.0.1:8000`. The MCP endpoint is `http://127.0.0.1:8000` followed by the value of `MCP_PATH` in `.env`. Add this URL to your MCP client as an HTTP/Streamable HTTP server.
 
-`server.py` adalah entry point yang sama dengan yang digunakan PM2. Untuk pengelolaan proses sehari-hari, gunakan PM2 seperti dijelaskan di bawah.
-
-Untuk menjalankan Web UI, buka terminal lain:
+To start the web UI in a separate terminal:
 
 ```powershell
 uv run python ui.py
 ```
 
-UI tersedia di `http://127.0.0.1:8001` secara default. UI hanya untuk akses lokal; jangan membuka port UI ke internet.
+The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not expose its port to the internet.
 
-## Tools MCP
+## MCP tools
 
-| Tool | Kegunaan |
+| Tool | Purpose |
 | --- | --- |
-| `list_allowed_dirs` | Menampilkan folder utama yang diizinkan |
-| `list_directory` | Menampilkan isi direktori tanpa file sensitif |
-| `read_file` | Membaca teks, rentang baris, dan nomor baris |
-| `write_file` | Membuat atau menimpa file teks |
-| `edit_file` | Mengganti teks tertentu dalam file |
-| `search_files` | Mencari nama atau isi file |
-| `get_tree` | Menampilkan pohon direktori dengan batas kedalaman dan jumlah entri |
-| `get_file_info` | Menampilkan tipe, ukuran, waktu perubahan, dan jumlah baris |
-| `read_pdf` | Mengekstrak teks dari rentang halaman PDF |
-| `create_directory` | Membuat direktori beserta parent-nya |
-| `move_file` | Memindahkan file di antara folder yang diizinkan |
-| `trash_file` | Memindahkan file atau direktori ke Recycle Bin Windows |
+| `list_allowed_dirs` | Lists allowed root directories and their access modes |
+| `list_directory` | Lists non-sensitive files and subdirectories |
+| `read_file` | Reads text, optionally selecting a line range and adding line numbers |
+| `write_file` | Creates or overwrites a UTF-8 text file |
+| `edit_file` | Replaces text in a file |
+| `search_files` | Searches file names or contents |
+| `get_tree` | Displays a directory tree with depth and entry limits |
+| `get_file_info` | Returns a file's type, size, modification time, and line count |
+| `read_pdf` | Extracts text from a page range |
+| `create_directory` | Creates a directory and missing parent directories |
+| `move_file` | Moves a file between allowed directories |
+| `copy_file` | Copies a file between allowed directories |
+| `hash_file` | Calculates a file's SHA-256 hash |
+| `trash_file` | Moves a file or directory to the Windows Recycle Bin |
 
-## Cloudflare Named Tunnel dan PM2
+## Cloudflare Named Tunnel and PM2
 
-Tunnel membuat server dapat dijangkau dari luar komputer. Karena tools MCP dapat membaca dan mengubah file dalam `ALLOWED_DIRS`, **jangan publikasikan endpoint tanpa autentikasi**. `host_origin_protection` dan `MCP_ALLOWED_HOSTS` membatasi host/origin, tetapi bukan sistem login atau autentikasi pengguna. Lindungi hostname tunnel dengan Cloudflare Access dan batasi pengguna yang boleh terhubung. Jangan pernah mengekspos Web UI.
+The tunnel makes the server reachable from outside the computer. MCP tools can read and modify files in `ALLOWED_DIRS`, so **never publish the endpoint without authentication**. `host_origin_protection` and `MCP_ALLOWED_HOSTS` restrict hosts and origins, but they do not authenticate users. Protect the tunnel hostname with Cloudflare Access and restrict which users can connect. Never expose the web UI.
 
-1. Pasang `cloudflared`, buat Named Tunnel, dan konfigurasi hostname tunnel untuk meneruskan permintaan ke `http://127.0.0.1:8000`.
-2. Buat kebijakan Cloudflare Access untuk hostname tersebut sebelum mengaktifkan akses jarak jauh.
-3. Isi `MCP_ALLOWED_HOSTS` di `.env` dengan hostname publik dan host lokal yang memang diperlukan.
-4. Pastikan Node.js/npm dan PM2 sudah terpasang sesuai bagian persyaratan.
-5. Salin dan sesuaikan konfigurasi contoh dengan path proyek, path Python dalam `.venv`, serta nama tunnel:
+1. Install `cloudflared`, create a Named Tunnel, and configure its hostname to forward requests to `http://127.0.0.1:8000`.
+2. Create a Cloudflare Access policy for the hostname before enabling remote access.
+3. Add the public hostname and any required local hosts to `MCP_ALLOWED_HOSTS` in `.env`.
+4. Ensure Node.js/npm and PM2 are installed.
+5. Copy the example configuration and update the project path, Python executable path in `.venv`, and tunnel name:
 
    ```powershell
    Copy-Item ecosystem.config.example.js ecosystem.config.js
    ```
 
-6. Jalankan proses server dan tunnel:
+6. Start the server and tunnel with PM2:
 
    ```powershell
    pm2 start ecosystem.config.js
@@ -121,11 +124,11 @@ Tunnel membuat server dapat dijangkau dari luar komputer. Karena tools MCP dapat
    pm2 save
    ```
 
-Deployment yang digunakan proyek ini mengandalkan PM2 untuk menjaga server dan tunnel tetap berjalan. `ecosystem.config.js` berisi konfigurasi mesin lokal dan diabaikan Git.
+The deployment uses PM2 to keep the server and tunnel running. `ecosystem.config.js` contains machine-specific settings and is ignored by Git.
 
-## Keamanan dan file lokal
+## Security and local files
 
-- Berikan akses hanya ke folder yang memang ingin dikelola; tool `trash_file` memindahkan item ke Recycle Bin.
-- `.env` dan `ecosystem.config.js` dapat berisi konfigurasi pribadi. Jangan commit atau membagikannya.
-- File `.env.example` dan `ecosystem.config.example.js` hanya berisi placeholder; salin lalu sesuaikan di komputer sendiri.
-- Jalankan server dengan akun Windows yang hak aksesnya sesuai kebutuhan.
+- Grant access only to directories the server needs. The `trash_file` tool moves items to the Recycle Bin.
+- `.env` and `ecosystem.config.js` may contain private configuration. Do not commit or share them.
+- `.env.example` and `ecosystem.config.example.js` contain placeholders; copy and customize them on your own machine.
+- Run the server under a Windows account with only the permissions it needs.

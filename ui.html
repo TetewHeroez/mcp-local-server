@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -208,15 +208,15 @@
     <aside>
       <div class="section">
         <div class="label-row">
-          <h2>Folder Izin</h2>
+          <h2>Allowed Directories</h2>
         </div>
         <div class="input-row">
           <input
             id="newDirInput"
             type="text"
-            placeholder="C:\Users\teoso\Documents\..."
+            placeholder="C:\Users\YourName\Documents\..."
           />
-          <button id="addDirBtn">Tambah</button>
+          <button id="addDirBtn">Add</button>
         </div>
         <ul id="allowedList" class="list" style="max-height: 160px"></ul>
       </div>
@@ -225,21 +225,21 @@
           <h2>Explorer</h2>
           <button id="newFileBtn" disabled>+ File</button>
         </div>
-        <div id="cwdLabel" class="cwd">Pilih folder izin di atas</div>
+        <div id="cwdLabel" class="cwd">Select an allowed directory above</div>
         <ul id="fileList" class="list"></ul>
       </div>
     </aside>
 
     <main>
       <header>
-        <div id="fileTitle" class="file-title">Belum ada file dibuka</div>
+        <div id="fileTitle" class="file-title">No file open</div>
         <div class="actions">
           <span id="statusText" class="status"></span>
-          <button id="saveBtn" class="primary" disabled>Simpan (Ctrl+S)</button>
+          <button id="saveBtn" class="primary" disabled>Save (Ctrl+S)</button>
         </div>
       </header>
       <div id="emptyState" class="empty">
-        Pilih file di sebelah kiri untuk mulai mengedit
+        Select a file on the left to start editing
       </div>
       <textarea id="editor" spellcheck="false" style="display: none"></textarea>
     </main>
@@ -270,14 +270,14 @@
         isDirty = dirty;
         saveBtn.disabled = !activeFile;
         if (dirty) {
-          setStatus("Belum disimpan");
+          setStatus("Unsaved changes");
         }
       }
 
       async function api(url, options = {}) {
         const res = await fetch(url, options);
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Terjadi kesalahan");
+        if (!res.ok) throw new Error(data.error || "An error occurred");
         return data;
       }
 
@@ -299,7 +299,7 @@
             const rm = document.createElement("button");
             rm.className = "remove-btn";
             rm.textContent = "×";
-            rm.title = "Hapus dari izin";
+            rm.title = "Remove from allowed directories";
             rm.addEventListener("click", async (e) => {
               e.stopPropagation();
               try {
@@ -308,7 +308,7 @@
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ path: dirPath }),
                 });
-                setStatus("Folder dihapus dari .env", "ok");
+                setStatus("Directory removed from .env", "ok");
                 await loadAllowedDirs();
               } catch (err) {
                 setStatus(err.message, "error");
@@ -378,7 +378,7 @@
       }
 
       async function openFile(filePath) {
-        if (isDirty && !confirm("Perubahan belum disimpan. Tetap pindah file?"))
+        if (isDirty && !confirm("You have unsaved changes. Switch files anyway?"))
           return;
         try {
           const data = await api(
@@ -390,7 +390,7 @@
           emptyState.style.display = "none";
           editor.style.display = "block";
           markDirty(false);
-          setStatus("File dimuat", "ok");
+          setStatus("File loaded", "ok");
           Array.from(fileList.children).forEach((li) => {
             const span = li.firstChild;
             if (span && span.title) {
@@ -412,7 +412,7 @@
             body: JSON.stringify({ path: activeFile, content: editor.value }),
           });
           markDirty(false);
-          setStatus("Tersimpan", "ok");
+          setStatus("Saved", "ok");
         } catch (err) {
           setStatus(err.message, "error");
         }
@@ -428,7 +428,7 @@
             body: JSON.stringify({ path: val }),
           });
           newDirInput.value = "";
-          setStatus("Folder ditambahkan ke .env", "ok");
+          setStatus("Directory added to .env", "ok");
           await loadAllowedDirs();
         } catch (err) {
           setStatus(err.message, "error");
@@ -437,7 +437,7 @@
 
       newFileBtn.addEventListener("click", async () => {
         if (!currentDir) return;
-        const name = prompt("Nama file baru (contoh: catatan.txt):");
+        const name = prompt("New file name (for example: notes.txt):");
         if (!name || !name.trim()) return;
         const fullPath =
           currentDir.replace(/[\\\/]+$/, "") + "\\" + name.trim();
@@ -449,7 +449,7 @@
           });
           await openDir(currentDir);
           await openFile(fullPath);
-          setStatus("File baru dibuat", "ok");
+          setStatus("New file created", "ok");
         } catch (err) {
           setStatus(err.message, "error");
         }

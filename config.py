@@ -109,5 +109,27 @@ def get_allowed_dirs(
         if path.strip()
     ]
     if not dirs and require_configured:
-        raise ValueError("ALLOWED_DIRS di file .env belum diisi.")
+        raise ValueError("ALLOWED_DIRS is not configured in .env.")
     return dirs
+
+
+def get_read_only_dirs() -> list[Path]:
+    env_data = dotenv_values(ENV_FILE)
+    raw_dirs = env_data.get("READ_ONLY_DIRS") or ""
+    return [
+        Path(path.strip()).expanduser().resolve()
+        for path in raw_dirs.split(";")
+        if path.strip()
+    ]
+
+
+def is_path_read_only(path: Path) -> bool:
+    normalized_path = os.path.normcase(str(path.expanduser().resolve()))
+    for read_only_dir in get_read_only_dirs():
+        normalized_root = os.path.normcase(str(read_only_dir))
+        try:
+            if os.path.commonpath((normalized_path, normalized_root)) == normalized_root:
+                return True
+        except ValueError:
+            continue
+    return False

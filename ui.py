@@ -8,7 +8,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from config import ENV_FILE, UI_HOST, UI_PORT, get_allowed_dirs
-from security import read_text_file, resolve_safe_path, write_text_file
+from security import ensure_writable, read_text_file, resolve_safe_path, write_text_file
 
 BASE_DIR = Path(__file__).resolve().parent
 UI_HTML = BASE_DIR / "ui.html"
@@ -46,14 +46,14 @@ async def allowed_dirs_handler(request: Request) -> JSONResponse:
     data = await request.json()
     raw_path = (data.get("path") or "").strip()
     if not raw_path:
-        return JSONResponse({"error": "Path folder tidak boleh kosong."}, status_code=400)
+        return JSONResponse({"error": "Directory path cannot be empty."}, status_code=400)
 
     target = Path(raw_path).expanduser().resolve()
     dirs = get_allowed_dirs(require_configured=False, use_environment=False)
 
     if request.method == "POST":
         if not target.exists() or not target.is_dir():
-            return JSONResponse({"error": f"Folder tidak ditemukan: {target}"}, status_code=404)
+            return JSONResponse({"error": f"Directory not found: {target}"}, status_code=404)
         if target not in dirs:
             dirs.append(target)
             save_allowed_dirs(dirs)
@@ -61,12 +61,12 @@ async def allowed_dirs_handler(request: Request) -> JSONResponse:
 
     if request.method == "DELETE":
         if len(dirs) <= 1:
-            return JSONResponse({"error": "Minimal harus ada satu folder izin."}, status_code=400)
+            return JSONResponse({"error": "At least one allowed directory must remain."}, status_code=400)
         dirs = [directory for directory in dirs if directory != target]
         save_allowed_dirs(dirs)
         return JSONResponse({"dirs": [str(directory) for directory in dirs]})
 
-    return JSONResponse({"error": "Method tidak didukung."}, status_code=405)
+    return JSONResponse({"error": "Method not supported."}, status_code=405)
 
 
 async def list_dir_handler(request: Request) -> JSONResponse:
@@ -74,7 +74,7 @@ async def list_dir_handler(request: Request) -> JSONResponse:
     try:
         target = resolve_ui_path(raw_path)
         if not target.exists() or not target.is_dir():
-            return JSONResponse({"error": f"Direktori tidak ditemukan: {target}"}, status_code=404)
+            return JSONResponse({"error": f"Directory not found: {target}"}, status_code=404)
 
         parent = None
         if target.parent != target:
@@ -105,11 +105,11 @@ async def file_handler(request: Request) -> JSONResponse:
         try:
             target = resolve_ui_path(raw_path)
             if not target.exists() or not target.is_file():
-                return JSONResponse({"error": f"File tidak ditemukan: {target}"}, status_code=404)
+                return JSONResponse({"error": f"File not found: {target}"}, status_code=404)
             content, _ = read_text_file(target, max_bytes=None)
             return JSONResponse({"path": str(target), "content": content})
         except UnicodeDecodeError:
-            return JSONResponse({"error": "File biner tidak dapat diedit sebagai teks."}, status_code=400)
+            return JSONResponse({"error": "Binary files cannot be edited as text."}, status_code=400)
         except (PermissionError, OSError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=403)
 
@@ -118,6 +118,7 @@ async def file_handler(request: Request) -> JSONResponse:
     content = data.get("content", "")
     try:
         target = resolve_ui_path(raw_path)
+        ensure_writable(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         write_text_file(target, content)
         return JSONResponse({"status": "ok", "path": str(target)})

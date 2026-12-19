@@ -80,9 +80,9 @@ def get_tree(
     max_entries: int = 200,
 ) -> str:
     if not 1 <= max_depth <= 6:
-        raise ValueError("max_depth harus berada di antara 1 dan 6.")
+        raise ValueError("max_depth must be between 1 and 6.")
     if not 1 <= max_entries <= 500:
-        raise ValueError("max_entries harus berada di antara 1 dan 500.")
+        raise ValueError("max_entries must be between 1 and 500.")
     roots = (
         [resolve_safe_path(dir_path)]
         if dir_path.strip()
@@ -107,7 +107,7 @@ def get_tree(
         entries.sort(key=lambda pair: (not pair[1].is_dir(), pair[0].name.lower()))
         for index, (entry, safe_entry) in enumerate(entries):
             if entry_count >= max_entries:
-                lines.append(f"{prefix}└── … (batas {max_entries} entri tercapai)")
+                lines.append(f"{prefix}└── ... (limit of {max_entries} entries reached)")
                 truncated = True
                 return
             entry_count += 1
@@ -134,8 +134,8 @@ def get_tree(
 
 def register_search_tools(mcp: FastMCP) -> None:
     mcp.tool(
-        description="Mencari nama dan isi file yang tidak sensitif di folder yang diizinkan"
+        description="Search for names or content in non-sensitive files within allowed directories"
     )(search_files)
     mcp.tool(
-        description="Menampilkan struktur pohon direktori yang diizinkan secara ringkas"
+        description="Display a compact directory tree for allowed locations"
     )(get_tree)

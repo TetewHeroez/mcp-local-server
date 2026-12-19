@@ -25,7 +25,7 @@ module.exports = {
         "--protocol",
         "http2",
         "run",
-        "NAMA-TUNNEL",
+        "YOUR-TUNNEL-NAME",
       ],
       cwd: "C:\\Users\\USERNAME\\Documents\\mcp-local-server",
       autorestart: true,
