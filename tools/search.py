@@ -5,7 +5,7 @@ from pathlib import Path
 from fastmcp import FastMCP
 
 from config import MAX_SEARCH_FILE_BYTES, SKIP_DIRS, get_allowed_dirs
-from security import ensure_not_sensitive, resolve_safe_path
+from security import ensure_not_sensitive, read_text_file, resolve_safe_path
 
 
 def search_files(
@@ -58,8 +58,8 @@ def search_files(
                 try:
                     if safe_file.stat().st_size > MAX_SEARCH_FILE_BYTES:
                         continue
-                    text = safe_file.read_text(encoding="utf-8-sig")
-                except (OSError, UnicodeDecodeError):
+                    text, _ = read_text_file(safe_file, MAX_SEARCH_FILE_BYTES)
+                except (OSError, UnicodeDecodeError, ValueError):
                     continue
                 for line_number, line in enumerate(text.splitlines(), start=1):
                     haystack = line if case_sensitive else line.lower()

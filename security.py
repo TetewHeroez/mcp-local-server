@@ -1,77 +1,20 @@
 import fnmatch
 from pathlib import Path
 
-from config import MAX_READ_BYTES, get_allowed_dirs
-
-SENSITIVE_FILE_PATTERNS = (
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "credentials",
-    "credentials.json",
-    "credentials.*",
-    "credential",
-    "credential.*",
-    "secrets",
-    "secrets.*",
-    "secret",
-    "secret.*",
-    "token",
-    "token.*",
-    "access_token",
-    "refresh_token",
-    "api_key",
-    "apikey",
-    "access_key",
-    "private_key",
-    "*_credentials.*",
-    "*_credential.*",
-    "*_secrets.*",
-    "*_secret.*",
-    "*_token",
-    "*_token.*",
-    "*-token",
-    "*-token.*",
-    "*_secrets",
-    "*_api_key.*",
-    "*_api-key.*",
-    "*_apikey.*",
-    "*_access_key.*",
-    "*_private_key.*",
-    "*-secret",
-    "*-secret.*",
-    "id_rsa",
-    "id_ed25519",
-    ".netrc",
-    "*token*.json",
-    "*token*.yaml",
-    "*token*.yml",
-    "*token*.toml",
-    "*token*.ini",
-    "*token*.txt",
-    "*token*.env",
-    "*secret*.json",
-    "*secret*.yaml",
-    "*secret*.yml",
-    "*secret*.toml",
-    "*secret*.ini",
-    "*secret*.txt",
-    "*secret*.env",
-    "*apikey*.json",
-    "*api_key*.json",
-    "*api-key*.json",
-)
+from config import MAX_READ_BYTES, SENSITIVE_FILE_PATTERNS, get_allowed_dirs
 
 
-def resolve_safe_path(target: str) -> Path:
+def resolve_safe_path(
+    target: str,
+    allowed_dirs: list[Path] | None = None,
+    error_prefix: str = "Akses ditolak. ",
+) -> Path:
     resolved = Path(target).expanduser().resolve()
-    for base in get_allowed_dirs():
+    bases = allowed_dirs if allowed_dirs is not None else get_allowed_dirs()
+    for base in bases:
         if resolved.is_relative_to(base):
             return resolved
-    raise PermissionError(f"Akses ditolak. Path di luar folder izin: {resolved}")
+    raise PermissionError(f"{error_prefix}Path di luar folder izin: {resolved}")
 
 
 def is_sensitive_path(target: Path) -> bool:
@@ -84,26 +27,38 @@ def ensure_not_sensitive(target: Path) -> None:
         raise PermissionError(f"Akses ke file sensitif ditolak: {target.name}")
 
 
-def read_limited_bytes(target: Path) -> bytes:
-    if target.stat().st_size > MAX_READ_BYTES:
-        raise ValueError(f"Ukuran file melebihi batas baca {MAX_READ_BYTES} byte.")
-    with target.open("rb") as file:
-        content = file.read(MAX_READ_BYTES + 1)
-    if len(content) > MAX_READ_BYTES:
-        raise ValueError(f"Ukuran file melebihi batas baca {MAX_READ_BYTES} byte.")
-    return content
-
-
 def normalize_newlines(content: str) -> str:
     return content.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def read_limited_text(target: Path) -> str:
-    return normalize_newlines(read_limited_bytes(target).decode("utf-8-sig"))
+def read_text_file(
+    target: Path,
+    max_bytes: int | None = MAX_READ_BYTES,
+) -> tuple[str, str]:
+    if max_bytes is not None and target.stat().st_size > max_bytes:
+        raise ValueError(f"Ukuran file melebihi batas baca {max_bytes} byte.")
+    with target.open("r", encoding="utf-8-sig", newline="") as file:
+        content = file.read(max_bytes + 1 if max_bytes is not None else -1)
+    if max_bytes is not None and (
+        len(content) > max_bytes or target.stat().st_size > max_bytes
+    ):
+        raise ValueError(f"Ukuran file melebihi batas baca {max_bytes} byte.")
+    line_ending = "\r\n" if "\r\n" in content else "\n"
+    return normalize_newlines(content), line_ending
 
 
-def write_normalized_text(target: Path, content: str) -> None:
-    target.write_text(normalize_newlines(content), encoding="utf-8", newline="\n")
+def write_text_file(
+    target: Path,
+    content: str,
+    line_ending: str = "\n",
+) -> None:
+    if line_ending not in {"\n", "\r\n"}:
+        raise ValueError("line_ending harus berupa LF atau CRLF.")
+    normalized = normalize_newlines(content)
+    if line_ending == "\r\n":
+        normalized = normalized.replace("\n", "\r\n")
+    with target.open("w", encoding="utf-8", newline="") as file:
+        file.write(normalized)
 
 
 def reject_sensitive_descendants(directory: Path) -> None:

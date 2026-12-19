@@ -8,11 +8,11 @@ from send2trash import send2trash
 from config import MAX_READ_BYTES, get_allowed_dirs
 from security import (
     ensure_not_sensitive,
-    read_limited_bytes,
-    read_limited_text,
+    normalize_newlines,
     reject_sensitive_descendants,
+    read_text_file,
     resolve_safe_path,
-    write_normalized_text,
+    write_text_file,
 )
 
 
@@ -62,7 +62,7 @@ def read_file(
         raise ValueError("end_line harus bernilai minimal 1.")
     if start_line is not None and end_line is not None and end_line < start_line:
         raise ValueError("end_line tidak boleh lebih kecil dari start_line.")
-    text = read_limited_text(target)
+    text, _ = read_text_file(target)
     if start_line is None and end_line is None and not with_line_numbers:
         return text
     lines = text.splitlines()
@@ -81,7 +81,7 @@ def write_file(file_path: str, content: str) -> str:
     target = resolve_safe_path(file_path)
     ensure_not_sensitive(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    write_normalized_text(target, content)
+    write_text_file(target, content)
     return f"Berhasil menulis file: {target}"
 
 
@@ -97,8 +97,10 @@ def edit_file(
         raise FileNotFoundError(f"File tidak ditemukan: {target}")
     if not old_text:
         raise ValueError("old_text tidak boleh kosong.")
-    content = read_limited_text(target)
-    count = content.count(old_text)
+    content, line_ending = read_text_file(target)
+    normalized_old_text = normalize_newlines(old_text)
+    normalized_new_text = normalize_newlines(new_text)
+    count = content.count(normalized_old_text)
     if count == 0:
         raise ValueError("Teks target tidak ditemukan di dalam file.")
     if count > 1 and not replace_all:
@@ -106,11 +108,11 @@ def edit_file(
             f"Ditemukan {count} kecocokan. Berikan konteks lebih spesifik atau set replace_all=True."
         )
     updated = (
-        content.replace(old_text, new_text)
+        content.replace(normalized_old_text, normalized_new_text)
         if replace_all
-        else content.replace(old_text, new_text, 1)
+        else content.replace(normalized_old_text, normalized_new_text, 1)
     )
-    write_normalized_text(target, updated)
+    write_text_file(target, updated, line_ending)
     replaced = count if replace_all else 1
     return f"Berhasil mengubah {replaced} bagian pada file: {target}"
 
@@ -125,8 +127,8 @@ def get_file_info(file_path: str) -> dict[str, str | int | None]:
     line_count: int | None = None
     if target.is_file() and stat_result.st_size <= MAX_READ_BYTES:
         try:
-            content = read_limited_bytes(target).decode("utf-8-sig")
-        except UnicodeDecodeError:
+            content, _ = read_text_file(target)
+        except (UnicodeDecodeError, ValueError):
             pass
         else:
             line_count = len(content.splitlines())

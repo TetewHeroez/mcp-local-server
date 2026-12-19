@@ -14,9 +14,5 @@ dependencies = [
     "send2trash>=2.2.0",
 ]
 
-[project.scripts]
-mcp-local-server = "mcp_local_server:main"
-
-[build-system]
-requires = ["uv_build>=0.13.17,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false

@@ -28,7 +28,6 @@ Server membatasi akses MCP ke folder dalam `ALLOWED_DIRS`, menolak pola file sen
 | `.env.example` | Contoh konfigurasi lokal |
 | `launcher.js` | Penerus output dan sinyal proses untuk PM2 |
 | `ecosystem.config.example.js` | Contoh konfigurasi proses PM2 dan Cloudflare Tunnel |
-| `src/mcp_local_server/__init__.py` | Entry point CLI `uv run mcp-local-server` |
 
 File `.env` dan `ecosystem.config.js` dibuat lokal dari contoh dan tidak dilacak Git. `launcher.js` tidak memiliki dependency Node tambahan, tetapi PM2 tetap wajib dipasang secara global untuk deployment.
 
@@ -55,6 +54,8 @@ npm install --global pm2
 
 `uv sync` membuat virtual environment `.venv` dan memasang dependency yang tercatat di `pyproject.toml` serta `uv.lock` (FastMCP, pypdf, python-dotenv, dan send2trash). Untuk proyek ini, gunakan `uv sync`; tidak perlu membuat `requirements.txt` atau menjalankan `pip install`.
 
+Proyek ditandai `package = false`, jadi `uv` mengelola environment dan dependency saja; jalankan aplikasi dari source dengan `uv run python server.py`.
+
 Pastikan Node.js/npm dan `cloudflared` sudah terpasang sebelum menjalankan deployment PM2. Instalasi `cloudflared` untuk Windows tersedia di [dokumentasi Cloudflare](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 
 Edit `.env` dan sesuaikan setidaknya:
@@ -66,12 +67,12 @@ Edit `.env` dan sesuaikan setidaknya:
 Untuk menguji server secara langsung di komputer lokal:
 
 ```powershell
-uv run mcp-local-server
+uv run python server.py
 ```
 
 Secara default server mendengarkan pada `127.0.0.1:8000`. Endpoint MCP adalah `http://127.0.0.1:8000` diikuti nilai `MCP_PATH` dari `.env`. Masukkan URL tersebut sebagai server MCP bertipe HTTP/Streamable HTTP di klien MCP pilihan Anda.
 
-Perintah `uv run mcp-local-server` menjalankan entry point proyek yang meneruskan ke `server.py`. Untuk pengelolaan proses sehari-hari, gunakan PM2 seperti dijelaskan di bawah.
+`server.py` adalah entry point yang sama dengan yang digunakan PM2. Untuk pengelolaan proses sehari-hari, gunakan PM2 seperti dijelaskan di bawah.
 
 Untuk menjalankan Web UI, buka terminal lain:
 

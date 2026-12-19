@@ -10,6 +10,8 @@ SERVER_NAME = os.getenv("SERVER_NAME", "mcp-local-server")
 MCP_HOST = os.getenv("MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.getenv("MCP_PORT", "8000"))
 MCP_PATH = os.getenv("MCP_PATH", "/mcp")
+UI_HOST = os.getenv("UI_HOST", "127.0.0.1")
+UI_PORT = int(os.getenv("UI_PORT", "8001"))
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.getenv("MCP_ALLOWED_HOSTS", "").split(",")
@@ -27,20 +29,85 @@ SKIP_DIRS = {
 }
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
+SENSITIVE_FILE_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "credentials",
+    "credentials.json",
+    "credentials.*",
+    "credential",
+    "credential.*",
+    "secrets",
+    "secrets.*",
+    "secret",
+    "secret.*",
+    "token",
+    "token.*",
+    "access_token",
+    "refresh_token",
+    "api_key",
+    "apikey",
+    "access_key",
+    "private_key",
+    "*_credentials.*",
+    "*_credential.*",
+    "*_secrets.*",
+    "*_secret.*",
+    "*_token",
+    "*_token.*",
+    "*-token",
+    "*-token.*",
+    "*_secrets",
+    "*_api_key.*",
+    "*_api-key.*",
+    "*_apikey.*",
+    "*_access_key.*",
+    "*_private_key.*",
+    "*-secret",
+    "*-secret.*",
+    "id_rsa",
+    "id_ed25519",
+    ".netrc",
+    "*token*.json",
+    "*token*.yaml",
+    "*token*.yml",
+    "*token*.toml",
+    "*token*.ini",
+    "*token*.txt",
+    "*token*.env",
+    "*secret*.json",
+    "*secret*.yaml",
+    "*secret*.yml",
+    "*secret*.toml",
+    "*secret*.ini",
+    "*secret*.txt",
+    "*secret*.env",
+    "*apikey*.json",
+    "*api_key*.json",
+    "*api-key*.json",
+)
 
 
-def get_allowed_dirs() -> list[Path]:
+def get_allowed_dirs(
+    require_configured: bool = True,
+    use_environment: bool = True,
+) -> list[Path]:
     env_data = dotenv_values(ENV_FILE)
-    raw_dirs = (
-        env_data.get("ALLOWED_DIRS")
-        if "ALLOWED_DIRS" in env_data
-        else os.getenv("ALLOWED_DIRS", "")
-    )
+    if "ALLOWED_DIRS" in env_data:
+        raw_dirs = env_data.get("ALLOWED_DIRS")
+    elif use_environment:
+        raw_dirs = os.getenv("ALLOWED_DIRS", "")
+    else:
+        raw_dirs = ""
     dirs = [
         Path(path.strip()).resolve()
         for path in (raw_dirs or "").split(";")
         if path.strip()
     ]
-    if not dirs:
+    if not dirs and require_configured:
         raise ValueError("ALLOWED_DIRS di file .env belum diisi.")
     return dirs
