@@ -3,7 +3,10 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -12,6 +15,8 @@ from pypdf import PdfReader
 
 from config import (
     OCR_CACHE_DIR,
+    OCR_CACHE_MAX_MB,
+    OCR_CACHE_TTL_DAYS,
     OCR_DEFAULT_DPI,
     OCR_DEFAULT_IGNORE_RUBY,
     OCR_DEFAULT_LITE,
@@ -41,6 +46,13 @@ from tools.ocr_worker import (
 )
 
 OCRMethod = Literal["text", "ocr", "ocr_cache"]
+
+_OCR_CACHE_LOCK = threading.Lock()
+_OCR_CACHE_TMP_MAX_AGE_SECONDS = 300.0
+_OCR_CACHE_CLEANUP_INTERVAL_SECONDS = 300.0
+_OCR_CACHE_CLEANUP_WRITE_THRESHOLD = 20
+_OCR_CACHE_LAST_CLEANUP = 0.0
+_OCR_CACHE_WRITES_SINCE_CLEANUP = 0
 
 _OCR_WORKER = OCRWorkerManager(
     idle_seconds=OCR_WORKER_IDLE_SECONDS,
@@ -100,6 +112,74 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def inspect_pdf(file_path: str, min_text_chars: int = 20) -> dict[str, Any]:
+    requested_path = Path(file_path).expanduser()
+    if requested_path.suffix.lower() != ".pdf":
+        raise ValueError("file_path must point to a .pdf file.")
+    if requested_path.is_symlink():
+        raise PermissionError("Symbolic links cannot be inspected.")
+    target = resolve_safe_path(file_path)
+    ensure_not_sensitive(target)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"PDF file not found: {target}")
+    if isinstance(min_text_chars, bool) or not isinstance(min_text_chars, int):
+        raise ValueError("min_text_chars must be an integer.")
+    if min_text_chars < 0:
+        raise ValueError("min_text_chars must not be negative.")
+    reader = PdfReader(str(target))
+    pages: list[dict[str, int | str]] = []
+    for page_number, page in enumerate(reader.pages, start=1):
+        extracted = page.extract_text() or ""
+        chars_non_ws = len(re.sub(r"\s+", "", extracted))
+        kind = (
+            "empty"
+            if chars_non_ws == 0
+            else "scan_likely"
+            if chars_non_ws < min_text_chars
+            else "text"
+        )
+        pages.append({
+            "page": page_number,
+            "chars_non_ws": chars_non_ws,
+            "kind": kind,
+        })
+    page_numbers = {
+        kind: [page["page"] for page in pages if page["kind"] == kind]
+        for kind in ("text", "scan_likely", "empty")
+    }
+    page_ranges: list[dict[str, int | str]] = []
+    for page in pages:
+        kind = str(page["kind"])
+        page_number = int(page["page"])
+        if (
+            page_ranges
+            and page_ranges[-1]["kind"] == kind
+            and page_ranges[-1]["end_page"] == page_number - 1
+        ):
+            page_ranges[-1]["end_page"] = page_number
+        else:
+            page_ranges.append({
+                "kind": kind,
+                "start_page": page_number,
+                "end_page": page_number,
+            })
+    return {
+        "file_path": str(target),
+        "size_bytes": target.stat().st_size,
+        "total_pages": len(reader.pages),
+        "text_pages": page_numbers["text"],
+        "scan_likely_pages": page_numbers["scan_likely"],
+        "empty_pages": page_numbers["empty"],
+        "summary": {
+            "text_pages": len(page_numbers["text"]),
+            "scan_likely_pages": len(page_numbers["scan_likely"]),
+            "empty_pages": len(page_numbers["empty"]),
+        },
+        "page_ranges": page_ranges,
+        "pages": pages,
+    }
+
+
 def _cache_file_path(
     cache_directory: Path,
     file_digest: str,
@@ -126,18 +206,232 @@ def _cache_file_path(
     return cache_directory / f"{key_digest}.json"
 
 
-def _read_cached_text(cache_path: Path, warnings: list[str]) -> tuple[bool, str]:
+def _is_safe_cache_file(entry: Path, cache_root: Path) -> bool:
+    if entry.is_symlink():
+        return False
+    if entry.suffix.lower() not in {".json", ".tmp"}:
+        return False
     try:
-        cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return False, ""
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        warnings.append(f"Could not read OCR cache entry {cache_path}: {exc}")
-        return False, ""
-    if not isinstance(cached_data, dict) or not isinstance(cached_data.get("text"), str):
-        warnings.append(f"Ignoring invalid OCR cache entry: {cache_path}")
-        return False, ""
-    return True, cached_data["text"]
+        resolved = entry.resolve()
+    except OSError:
+        return False
+    if resolved == cache_root or not resolved.is_relative_to(cache_root):
+        return False
+    try:
+        return resolved.is_file()
+    except OSError:
+        return False
+
+
+def _cleanup_ocr_cache_locked(
+    cache_directory: Path,
+    ttl_days: float | None = None,
+    max_mb: float | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, int]:
+    effective_ttl = OCR_CACHE_TTL_DAYS if ttl_days is None else ttl_days
+    effective_max_mb = OCR_CACHE_MAX_MB if max_mb is None else max_mb
+    if effective_ttl < 0 or effective_max_mb < 0:
+        raise ValueError("OCR cache limits must not be negative.")
+    now = time.time() if now_epoch is None else now_epoch
+    cache_root = cache_directory.resolve()
+    if not cache_root.exists() or not cache_root.is_dir():
+        return {"deleted_files": 0, "freed_bytes": 0, "remaining_files": 0, "remaining_bytes": 0}
+    deleted_files = 0
+    freed_bytes = 0
+    entries: list[tuple[Path, float, int]] = []
+    try:
+        directory_items = list(cache_root.iterdir())
+    except OSError:
+        return {"deleted_files": 0, "freed_bytes": 0, "remaining_files": 0, "remaining_bytes": 0}
+    tmp_cutoff = now - _OCR_CACHE_TMP_MAX_AGE_SECONDS
+    ttl_cutoff = now - (effective_ttl * 86400.0) if effective_ttl > 0 else None
+    for entry in directory_items:
+        if not _is_safe_cache_file(entry, cache_root):
+            continue
+        try:
+            stat_result = entry.stat()
+        except OSError:
+            continue
+        file_size = stat_result.st_size
+        file_mtime = stat_result.st_mtime
+        if entry.suffix.lower() == ".tmp":
+            if file_mtime < tmp_cutoff:
+                try:
+                    entry.unlink()
+                    deleted_files += 1
+                    freed_bytes += file_size
+                except OSError:
+                    pass
+            continue
+        if ttl_cutoff is not None and file_mtime < ttl_cutoff:
+            try:
+                entry.unlink()
+                deleted_files += 1
+                freed_bytes += file_size
+                continue
+            except OSError:
+                pass
+        entries.append((entry, file_mtime, file_size))
+    total_bytes = sum(item[2] for item in entries)
+    if effective_max_mb > 0:
+        max_bytes = int(effective_max_mb * 1024 * 1024)
+        if total_bytes > max_bytes:
+            target_bytes = int(max_bytes * 0.8)
+            remaining_entries: list[tuple[Path, float, int]] = []
+            for entry, file_mtime, file_size in sorted(entries, key=lambda item: item[1]):
+                if total_bytes > target_bytes:
+                    try:
+                        entry.unlink()
+                        deleted_files += 1
+                        freed_bytes += file_size
+                        total_bytes -= file_size
+                        continue
+                    except OSError:
+                        pass
+                remaining_entries.append((entry, file_mtime, file_size))
+            entries = remaining_entries
+    return {
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+        "remaining_files": len(entries),
+        "remaining_bytes": total_bytes,
+    }
+
+
+def cleanup_ocr_cache(
+    cache_directory: Path | None = None,
+    ttl_days: float | None = None,
+    max_mb: float | None = None,
+) -> dict[str, int]:
+    global _OCR_CACHE_LAST_CLEANUP, _OCR_CACHE_WRITES_SINCE_CLEANUP
+    warnings: list[str] = []
+    target_dir = (
+        cache_directory
+        if cache_directory is not None
+        else _get_cache_directory(warnings)
+    )
+    if target_dir is None:
+        return {"deleted_files": 0, "freed_bytes": 0, "remaining_files": 0, "remaining_bytes": 0}
+    with _OCR_CACHE_LOCK:
+        result = _cleanup_ocr_cache_locked(
+            target_dir,
+            ttl_days=ttl_days,
+            max_mb=max_mb,
+        )
+        _OCR_CACHE_LAST_CLEANUP = time.monotonic()
+        _OCR_CACHE_WRITES_SINCE_CLEANUP = 0
+        return result
+
+
+def _maybe_cleanup_after_write_locked(cache_directory: Path) -> None:
+    global _OCR_CACHE_LAST_CLEANUP, _OCR_CACHE_WRITES_SINCE_CLEANUP
+    _OCR_CACHE_WRITES_SINCE_CLEANUP += 1
+    now = time.monotonic()
+    elapsed = now - _OCR_CACHE_LAST_CLEANUP
+    if (
+        _OCR_CACHE_WRITES_SINCE_CLEANUP >= _OCR_CACHE_CLEANUP_WRITE_THRESHOLD
+        or elapsed >= _OCR_CACHE_CLEANUP_INTERVAL_SECONDS
+    ):
+        _cleanup_ocr_cache_locked(cache_directory)
+        _OCR_CACHE_LAST_CLEANUP = now
+        _OCR_CACHE_WRITES_SINCE_CLEANUP = 0
+
+
+def clear_ocr_cache(
+    max_age_days: float | None = None,
+    dry_run: bool = False,
+) -> dict[str, int | bool]:
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a boolean.")
+    if max_age_days is not None:
+        if (
+            isinstance(max_age_days, bool)
+            or not isinstance(max_age_days, (int, float))
+            or max_age_days < 0
+        ):
+            raise ValueError("max_age_days must be a number >= 0.")
+    warnings: list[str] = []
+    cache_directory = _get_cache_directory(warnings)
+    if cache_directory is None:
+        return {
+            "deleted_files": 0,
+            "freed_bytes": 0,
+            "remaining_files": 0,
+            "remaining_bytes": 0,
+            "dry_run": dry_run,
+        }
+    cutoff = (
+        time.time() - (float(max_age_days) * 86400.0)
+        if max_age_days is not None
+        else None
+    )
+    deleted_files = 0
+    freed_bytes = 0
+    remaining_files = 0
+    remaining_bytes = 0
+    with _OCR_CACHE_LOCK:
+        cache_root = cache_directory.resolve()
+        try:
+            directory_items = list(cache_root.iterdir())
+        except OSError:
+            return {
+                "deleted_files": 0,
+                "freed_bytes": 0,
+                "remaining_files": 0,
+                "remaining_bytes": 0,
+                "dry_run": dry_run,
+            }
+        for entry in directory_items:
+            if not _is_safe_cache_file(entry, cache_root):
+                continue
+            try:
+                stat_result = entry.stat()
+            except OSError:
+                continue
+            file_size = stat_result.st_size
+            file_mtime = stat_result.st_mtime
+            should_delete = cutoff is None or file_mtime < cutoff
+            if should_delete:
+                if dry_run:
+                    deleted_files += 1
+                    freed_bytes += file_size
+                    continue
+                try:
+                    entry.unlink()
+                    deleted_files += 1
+                    freed_bytes += file_size
+                    continue
+                except OSError:
+                    pass
+            remaining_files += 1
+            remaining_bytes += file_size
+    return {
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+        "remaining_files": remaining_files,
+        "remaining_bytes": remaining_bytes,
+        "dry_run": dry_run,
+    }
+
+
+def _read_cached_text(cache_path: Path, warnings: list[str]) -> tuple[bool, str]:
+    with _OCR_CACHE_LOCK:
+        try:
+            cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False, ""
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            warnings.append(f"Could not read OCR cache entry {cache_path}: {exc}")
+            return False, ""
+        if not isinstance(cached_data, dict) or not isinstance(cached_data.get("text"), str):
+            warnings.append(f"Ignoring invalid OCR cache entry: {cache_path}")
+            return False, ""
+        try:
+            os.utime(cache_path, None)
+        except OSError:
+            pass
+        return True, cached_data["text"]
 
 
 def _write_cached_text(
@@ -146,25 +440,27 @@ def _write_cached_text(
     warnings: list[str],
 ) -> None:
     temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=cache_path.parent,
-            suffix=".tmp",
-            delete=False,
-        ) as file:
-            temporary_path = Path(file.name)
-            json.dump({"text": text}, file, ensure_ascii=False)
-        temporary_path.replace(cache_path)
-    except OSError as exc:
-        warnings.append(f"Could not write OCR cache entry {cache_path}: {exc}")
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            try:
-                temporary_path.unlink()
-            except OSError as exc:
-                warnings.append(f"Could not remove temporary OCR cache file: {exc}")
+    with _OCR_CACHE_LOCK:
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=cache_path.parent,
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temporary_path = Path(file.name)
+                json.dump({"text": text}, file, ensure_ascii=False)
+            temporary_path.replace(cache_path)
+            _maybe_cleanup_after_write_locked(cache_path.parent)
+        except OSError as exc:
+            warnings.append(f"Could not write OCR cache entry {cache_path}: {exc}")
+        finally:
+            if temporary_path is not None and temporary_path.exists():
+                try:
+                    temporary_path.unlink()
+                except OSError as exc:
+                    warnings.append(f"Could not remove temporary OCR cache file: {exc}")
 
 
 async def _run_ocr_with_fallback(
@@ -453,3 +749,14 @@ def register_pdf_tools(mcp: FastMCP) -> None:
             "scanned pages and text-only structured results"
         )
     )(read_pdf)
+    mcp.tool(
+        description=(
+            "Inspect page text coverage in an allowed PDF without starting OCR"
+        )
+    )(inspect_pdf)
+    mcp.tool(
+        description=(
+            "Remove expired or all files inside the internal OCR cache directory "
+            "with optional dry-run reporting"
+        )
+    )(clear_ocr_cache)

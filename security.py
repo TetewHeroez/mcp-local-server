@@ -10,6 +10,7 @@ from config import (
 
 
 def ensure_writable(path: Path) -> None:
+    ensure_not_git_metadata(path)
     if is_path_read_only(path):
         raise PermissionError(f"Write denied. Path is inside a read-only directory: {path}")
 
@@ -85,6 +86,12 @@ def reject_sensitive_descendants(directory: Path) -> None:
         visited.add(resolved_current)
         for entry in resolved_current.iterdir():
             resolved_entry = resolve_safe_path(str(entry))
+            ensure_not_git_metadata(resolved_entry)
             ensure_not_sensitive(resolved_entry)
             if resolved_entry.is_dir():
                 pending.append(resolved_entry)
+
+
+def ensure_not_git_metadata(target: Path) -> None:
+    if any(part.casefold() == ".git" for part in target.resolve().parts):
+        raise PermissionError("Direct access to Git metadata is denied.")

@@ -2,11 +2,11 @@
 
 A Windows-focused [FastMCP](https://github.com/jlowin/fastmcp) server for managing local files through clients that support the Model Context Protocol (MCP). The project provides an HTTP MCP server and a local web UI.
 
-MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, text reads are limited to 2 MB, and `read_pdf` accepts up to 20 PDF pages per request while limiting OCR to a smaller configurable batch.
+MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, direct write/edit/delete access to Git `.git` metadata is denied, text reads are limited to 2 MB, and `read_pdf` accepts up to 20 PDF pages per request while limiting OCR to a smaller configurable batch.
 
 ## Features
 
-- Fifteen MCP tools for listing, reading, editing, searching, copying, hashing, moving, compiling LaTeX, and managing files and directories.
+- Twenty-eight MCP tools for local files, Git status and history, PDF inspection, system resources, controlled LaTeX workflows, async jobs, and local audio transcription.
 - A local web UI for browsing and managing allowed directories.
 - Cloudflare Named Tunnel and PM2 deployment for remote MCP access and process management.
 
@@ -23,7 +23,12 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/search.py` | Search and directory-tree tools |
 | `tools/pdf.py` | PDF text extraction tool |
 | `tools/ocr_worker.py` | Recyclable subprocess for OCR inference |
-| `tools/latex.py` | Restricted LaTeX compilation and log diagnostics |
+| `tools/latex.py` | Restricted LaTeX compilation, linting, bibliography processing, and diagnostics |
+| `tools/git_tools.py` | Hardened Git status, diff, log, and restore tools |
+| `tools/system.py` | System memory, disk, and OCR-worker resource reporting |
+| `tools/jobs.py` | Async job queue, status, cancellation, and paginated result tools |
+| `tools/audio.py` | Local audio transcription tool with caching and job integration |
+| `tools/whisper_worker.py` | Isolated `faster-whisper` subprocess worker with progress streaming |
 | `tools/__init__.py` | Registers tool groups |
 | `ui.py`, `ui.html` | Local web UI |
 | `pyproject.toml`, `uv.lock`, `requirements.txt` | Project metadata, locked dependencies, and pip requirements |
@@ -81,11 +86,21 @@ Edit `.env` and configure at least:
 - `OCR_WORKER_IDLE_SECONDS`: shut down the OCR subprocess after this many idle seconds; defaults to `120`.
 - `OCR_WORKER_MAX_PAGES`: recycle the OCR subprocess after this many successful pages; defaults to `5`.
 - `OCR_WORKER_MAX_RSS_MB`: recycle the subprocess after a page if its resident memory reaches this limit; defaults to `2048` MB. RSS monitoring uses `psutil`.
+- `OCR_CACHE_TTL_DAYS`: maximum age in days for `.ocr_cache/` entries based on last access/modification time; defaults to `30` (`0` disables age-based pruning).
+- `OCR_CACHE_MAX_MB`: maximum total size in MB for `.ocr_cache/`; defaults to `100` (`0` disables size-based pruning). When exceeded, the oldest entries are evicted down to about 80% of the quota.
 - `LATEX_DEFAULT_ENGINE`: default engine for `compile_latex` when `engine="auto"` and no valid TeX magic comment is present; defaults to `lualatex`.
 - `LATEX_BIN_DIR`: optional directory containing the LaTeX engine binaries; leave empty to search `PATH`.
 - `LATEX_DISTRO`: use `auto`, `miktex`, or `texlive` to select safe engine flags; defaults to `auto` detection from the engine version.
 - `LATEX_TIMEOUT_SECONDS`: default compile timeout in seconds; defaults to `90` and is capped at `110`.
 - `LATEX_MAX_RUNS`: maximum passes for `runs="auto"`; defaults to `3` and accepts values from `1` to `3`.
+- `CHKTEX_IGNORE_WARNINGS`: optional comma- or space-separated `chktex` warning numbers (`1`–`99`) suppressed by `check_latex`; leave empty to use `chktex` defaults.
+- `JOB_MAX_CONCURRENT`: maximum number of heavy async jobs running concurrently; defaults to `1`.
+- `JOB_TTL_HOURS`: retention period in hours for finished job metadata and outputs under `.jobs/`; defaults to `24`.
+- `WHISPER_DEVICE`: device selection for `faster-whisper` (`auto`, `cpu`, or `cuda`); defaults to `auto`.
+- `WHISPER_COMPUTE_TYPE`: CTranslate2 quantization mode (`auto` selects `int8` on CPU and `int8_float16` on CUDA); defaults to `auto`.
+- `WHISPER_MODEL`: default Whisper model (`base`, `small`, `medium`, `large-v3-turbo`, or `large-v3`); defaults to `small`.
+- `WHISPER_DEFAULT_LANGUAGE`: default spoken language code or `auto` for detection; defaults to `ja`.
+- `WHISPER_WORKER_IDLE_SECONDS`: idle timeout in seconds for the Whisper worker subprocess; defaults to `60`.
 
 Restart the MCP server after changing `.env` or application code so the new settings take effect.
 
@@ -99,6 +114,14 @@ If the worker reports an out-of-memory error, `read_pdf` discards it and retries
 
 OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
 
+The internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Use `clear_ocr_cache(max_age_days=None, dry_run=false)` to preview or remove cached entries manually.
+
+## Git and system tools
+
+`git_status`, `git_diff`, `git_log`, and `git_restore` accept only a Git root or subdirectory inside `ALLOWED_DIRS`. Git runs with a reduced environment, system/global configuration disabled, hooks redirected to the platform null device, fsmonitor disabled, and pager fixed to `cat`. Diff output disables external diff drivers and textconv. Sensitive paths are omitted or rejected. `git_restore` is a dry run unless `confirm=true`, and write operations are denied for read-only roots.
+
+Filesystem write/edit/delete tools reject direct targets inside `.git`; deleting a directory that contains Git metadata is also denied. `system_resources` reports system-wide RAM, swap, Windows committed memory when available, and free space for drives containing allowed roots. It does not expose process lists or server environment values. `inspect_pdf` uses the project's PDF text extractor only; it reports pages likely to be scans without loading YomiToku or starting the OCR worker.
+
 ## Compile LaTeX documents
 
 `compile_latex` compiles a `.tex` file into a PDF only when the source and output directories are inside `ALLOWED_DIRS`, writable, and free of blacklisted sensitive filenames. It accepts an allowlisted engine, `runs="auto"` or one to three passes, an optional output directory, auxiliary-file cleanup, and a timeout. Automatic engine selection checks the first lines for `% !TeX program = ...`, then uses `LATEX_DEFAULT_ENGINE`. Automatic passes repeat only when the log requests a rerun. Results include the PDF status and size plus bounded error and warning summaries; the full log is never returned.
@@ -106,6 +129,29 @@ OCR model loading is lazy: importing or starting the server does not load the mo
 Install [MiKTeX](https://miktex.org/download) or [TeX Live](https://www.tug.org/texlive/) on the server computer and ensure the selected engine is on `PATH`, or set `LATEX_BIN_DIR`. The server does not require LaTeX at startup: if an engine is missing or its required safety flags are unavailable, the tool reports an `unavailable` result. Concurrent compilations are limited to one. Changing `.env` settings or application code requires restarting the MCP server.
 
 Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no-shell-escape` for TeX Live), uses non-interactive/error-stop options, and disables the LuaLaTeX socket library when supported. This prevents `\write18` system commands, but it does not sandbox TeX file access. In particular, LuaLaTeX's `io.open` remains available because `--safer` breaks common `luaotfload`/`fontspec` workflows. Compile only trusted documents in allowed directories. Packages such as `minted` that require shell escape are not supported.
+
+## Check LaTeX and run bibliography tools
+
+`check_latex` runs `chktex` as a read-only check on a `.tex` file inside `ALLOWED_DIRS` (including roots listed in `READ_ONLY_DIRS`). It uses fixed safe flags (`-q`, `-v0`, `-I0` when supported, structured `-f` formatting, and optional `-n` warning numbers from `CHKTEX_IGNORE_WARNINGS`), refuses symbolic links, never accepts arbitrary CLI flags, and returns bounded structured `issues`, `issues_count`, `chktex_version`, and a Windows note when the installed `chktex` build may mishandle long lines. If `chktex` is not available in `LATEX_BIN_DIR` or `PATH`, it returns `status="unavailable"` with installation guidance.
+
+`run_bib` runs `biber` or `bibtex` for a `.tex`, `.aux`, or `.bcf` file inside writable `ALLOWED_DIRS`. With `tool="auto"`, it selects `biber` when `<job>.bcf` exists and falls back to `bibtex` when `<job>.aux` exists; if neither auxiliary file exists yet, it returns an error indicating that `compile_latex` should be run first. Before executing, it checks `--help` on the installed binary and applies only allowlisted flags (`--onlylog` and optional `--validate-datamodel` for `biber`; `-disable-installer` / `--disable-installer` for `bibtex` when supported) without enabling external execution features. Timeouts are capped at `110` seconds and terminate the process tree on Windows. Output is summarized from the `.blg` file into bounded `errors` (max 30), `warnings` (max 30), `missing_citations`, counts, and `log_path` rather than returning the full `.blg` contents.
+
+## Async jobs and local audio transcription
+
+Heavy operations can run asynchronously through the internal job manager stored under `.jobs/`, outside `ALLOWED_DIRS` and `READ_ONLY_DIRS` (ignored by Git). Concurrency is capped by `JOB_MAX_CONCURRENT` (default `1`), finished jobs are pruned after `JOB_TTL_HOURS` (default `24`), and `job_cancel` terminates the tracked worker process tree on Windows. Poll progress with `job_status(job_id)` and retrieve large outputs in chunks with `job_result(job_id, offset=0, limit=15000)`.
+
+`transcribe_audio` transcribes allowed audio files (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`) inside `ALLOWED_DIRS` using `faster-whisper` in an isolated subprocess communicating over stdin/stdout (no extra network ports). Results are cached under `.transcribe_cache/` (outside configured roots and ignored by Git) keyed by the file's SHA-256 hash plus `model`, `language`, `vad_filter`, and `compute_type`. On a cache miss, it queues an async job and returns `job_id` immediately to avoid long HTTP/tunnel timeouts. The worker loads the model lazily, streams segment progress into job status, reports clear profile details on out-of-memory errors, and terminates after the job completes, fails, is cancelled, or stays idle past `WHISPER_WORKER_IDLE_SECONDS`, returning CTranslate2 memory to the OS.
+
+- **License**: `faster-whisper` is licensed under the **MIT License**.
+- **Audio decoding**: `faster-whisper` decodes audio via PyAV, so a separate FFmpeg installation on Windows is not required.
+- **First run**: model weights are downloaded automatically the first time a model is used.
+- **GPU libraries**: cuBLAS for CUDA 12 and cuDNN 9 are required only when running with `WHISPER_DEVICE=cuda` (or `auto` on a CUDA-capable GPU).
+- **Restart notice**: restart the MCP server after modifying `.env` or application code so updated `JOB_*` and `WHISPER_*` settings take effect.
+
+| Profile | Typical target | Notes |
+| --- | --- | --- |
+| `small` (`int8` CPU) | CPU hosts with limited RAM | Default; lower memory footprint and faster startup on CPU |
+| `large-v3-turbo` (`int8_float16` / `float16` CUDA) | CUDA GPU hosts | Higher accuracy and speed on GPU; substantially heavier on CPU/RAM |
 
 YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
 
@@ -124,7 +170,7 @@ $env:PYTORCH_INDEX_URL = Read-Host "PyTorch wheel index URL from the official se
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-The requirements include `yomitoku`, `pypdfium2`, `numpy`, and `psutil`; the PDF renderer processes only requested pages, and `psutil` enables OCR-worker RSS recycling. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
+The requirements include `yomitoku`, `pypdfium2`, `numpy`, and `psutil`; the PDF renderer processes only requested pages, and `psutil` enables OCR-worker RSS recycling and system resource reporting. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
 
 ## Run locally
 
@@ -157,12 +203,25 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `get_tree` | Displays a directory tree with depth and entry limits |
 | `get_file_info` | Returns a file's type, size, modification time, and line count |
 | `read_pdf` | Extracts text from a page range and optionally OCRs scanned pages |
+| `inspect_pdf` | Summarizes extracted text coverage per PDF page without OCR |
+| `clear_ocr_cache` | Previews or deletes expired or all entries inside `.ocr_cache/` |
 | `create_directory` | Creates a directory and missing parent directories |
 | `move_file` | Moves a file between allowed directories |
 | `copy_file` | Copies a file between allowed directories |
 | `compile_latex` | Compiles a trusted `.tex` file with shell escape disabled |
+| `check_latex` | Lints a `.tex` file with `chktex` using fixed safe flags |
+| `run_bib` | Runs `biber` or `bibtex` and returns bounded `.blg` diagnostics |
 | `hash_file` | Calculates a file's SHA-256 hash |
 | `trash_file` | Moves a file or directory to the Windows Recycle Bin |
+| `git_status` | Returns bounded staged, unstaged, and untracked changes |
+| `git_diff` | Returns a bounded diff with external diff and textconv disabled |
+| `git_log` | Returns recent commit metadata and optional change totals |
+| `git_restore` | Previews or confirms restoring selected repository paths |
+| `system_resources` | Reports memory, swap, allowed-drive space, and OCR worker status |
+| `job_status` | Returns async job status, timestamps, progress, and error summary |
+| `job_result` | Returns paginated text output for a completed async job |
+| `job_cancel` | Cancels a queued or running async job and stops its worker tree |
+| `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
 
 ## Cloudflare Named Tunnel and PM2
 

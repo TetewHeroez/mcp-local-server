@@ -7,3 +7,5 @@ ecosystem.config.js
 .DS_Store
 sandbox/
 .ocr_cache/
+.jobs/
+.transcribe_cache/

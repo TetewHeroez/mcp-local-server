@@ -13,6 +13,7 @@ import psutil
 from fastmcp import FastMCP
 
 from config import (
+    CHKTEX_IGNORE_WARNINGS,
     LATEX_BIN_DIR,
     LATEX_DEFAULT_ENGINE,
     LATEX_DISTRO,
@@ -694,6 +695,900 @@ async def compile_latex(
     )
 
 
+BibTool = Literal["auto", "biber", "bibtex"]
+
+_AUX_TOOL_INFO_LOCK = threading.Lock()
+_AUX_TOOL_INFO_CACHE: dict[str, tuple[str | None, str]] = {}
+_CHKTEX_FIELD_SEP = "\x1f"
+_CHKTEX_FORMAT = (
+    f"%f{_CHKTEX_FIELD_SEP}%l{_CHKTEX_FIELD_SEP}%c{_CHKTEX_FIELD_SEP}"
+    f"%d{_CHKTEX_FIELD_SEP}%k{_CHKTEX_FIELD_SEP}%n{_CHKTEX_FIELD_SEP}%m\n"
+)
+_CHKTEX_VERSION_PATTERN = re.compile(r"ChkTeX\s+v?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)
+_CHKTEX_IGNORE_TOKEN = re.compile(r"^\d{1,2}$")
+_CHKTEX_LONG_LINE_WARNING = re.compile(
+    r"does not handle lines over|over\s+\d+\s+bytes",
+    re.IGNORECASE,
+)
+_BIBER_VERSION_PATTERN = re.compile(r"biber\s+version:\s*(\S+)", re.IGNORECASE)
+_BIBER_ERROR_LINE = re.compile(r"(?:^|>\s*)(ERROR|FATAL)\s*-\s*(.+)$")
+_BIBER_WARN_LINE = re.compile(r"(?:^|>\s*)WARN\s*-\s*(.+)$")
+_BIBER_MISSING_CITE = re.compile(
+    r"(?:I didn't find a database entry for|could not find (?:a )?database entry for)\s+['\"]([^'\"]+)['\"]",
+    re.IGNORECASE,
+)
+_BIBER_SUMMARY_ERRORS = re.compile(r"INFO\s*-\s*ERRORS:\s*(\d+)")
+_BIBER_SUMMARY_WARNINGS = re.compile(r"INFO\s*-\s*WARNINGS:\s*(\d+)")
+_BIBTEX_MISSING_CITE = re.compile(
+    r"""Warning--I didn't find a database entry for\s+"([^"]+)" """.rstrip()
+)
+_BIBTEX_ERROR_PATTERNS = (
+    re.compile(r"---line\s+\d+\s+of\s+file\s+"),
+    re.compile(r"^I couldn't open "),
+    re.compile(r"^I found no "),
+    re.compile(r"^Illegal, another "),
+    re.compile(r"^Repeated entry"),
+    re.compile(r"^White space in argument"),
+    re.compile(r"^Too many commas in name"),
+    re.compile(r"^Error:\s*"),
+)
+_BIB_ALLOWED_SUFFIXES = {".tex", ".aux", ".bcf"}
+_MAX_BIB_MISSING_CITATIONS = 50
+
+
+def _run_bounded_command(
+    arguments: list[str],
+    cwd: Path | None,
+    timeout: float,
+    capture_output: bool = True,
+) -> tuple[int, str, str]:
+    stdout_target = subprocess.PIPE if capture_output else subprocess.DEVNULL
+    stderr_target = subprocess.PIPE if capture_output else subprocess.DEVNULL
+    process = subprocess.Popen(
+        arguments,
+        cwd=cwd,
+        shell=False,
+        stdin=subprocess.DEVNULL,
+        stdout=stdout_target,
+        stderr=stderr_target,
+        text=capture_output,
+        encoding="utf-8" if capture_output else None,
+        errors="replace" if capture_output else None,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(process)
+        if process.stdout is not None:
+            process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+        raise
+    return process.returncode, stdout or "", stderr or ""
+
+
+def _aux_tool_info(binary: str, deadline: float) -> tuple[str | None, str]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not _AUX_TOOL_INFO_LOCK.acquire(timeout=remaining):
+        raise subprocess.TimeoutExpired(binary, 0)
+    try:
+        cached = _AUX_TOOL_INFO_CACHE.get(binary)
+        if cached is not None:
+            return cached
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(binary, 0)
+        version_rc, version_out, version_err = _run_bounded_command(
+            [binary, "--version"],
+            cwd=None,
+            timeout=min(30, remaining),
+            capture_output=True,
+        )
+        version_text = "\n".join(part for part in (version_out, version_err) if part).strip()
+        if version_rc != 0 and not version_text:
+            raise RuntimeError("Could not query tool version.")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(binary, 0)
+        help_rc, help_out, help_err = _run_bounded_command(
+            [binary, "--help"],
+            cwd=None,
+            timeout=min(30, remaining),
+            capture_output=True,
+        )
+        help_text = "\n".join(part for part in (help_out, help_err) if part)
+        if help_rc != 0 and not help_text.strip():
+            raise RuntimeError("Could not query tool help output.")
+        info = (version_text[:1000] if version_text else None, help_text)
+        _AUX_TOOL_INFO_CACHE[binary] = info
+        return info
+    finally:
+        _AUX_TOOL_INFO_LOCK.release()
+
+
+def _parse_chktex_ignore_warnings(raw_value: str) -> list[str]:
+    if not raw_value.strip():
+        return []
+    flags: list[str] = []
+    seen: set[str] = set()
+    for token in re.split(r"[\s,]+", raw_value.strip()):
+        if not token:
+            continue
+        if not _CHKTEX_IGNORE_TOKEN.fullmatch(token):
+            raise ValueError(
+                "CHKTEX_IGNORE_WARNINGS must contain comma- or space-separated warning numbers."
+            )
+        number = int(token)
+        if number < 1 or number > 99:
+            raise ValueError(
+                "CHKTEX_IGNORE_WARNINGS warning numbers must be between 1 and 99."
+            )
+        normalized = str(number)
+        if normalized not in seen:
+            seen.add(normalized)
+            flags.append(f"-n{normalized}")
+    return flags
+
+
+def _extract_chktex_version(version_text: str | None) -> str | None:
+    if not version_text:
+        return None
+    match = _CHKTEX_VERSION_PATTERN.search(version_text)
+    if match:
+        return match.group(1)
+    first_line = next((line.strip() for line in version_text.splitlines() if line.strip()), "")
+    return first_line[:120] or None
+
+
+def _chktex_windows_note(version: str | None) -> str | None:
+    if os.name != "nt":
+        return None
+    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?$", (version or "").strip())
+    if match is None:
+        return (
+            "Could not verify the ChkTeX version on Windows; older builds may "
+            "mishandle lines longer than 509 bytes."
+        )
+    parsed = (
+        int(match.group(1)),
+        int(match.group(2)),
+        int(match.group(3) or "0"),
+    )
+    if parsed < (1, 7, 10):
+        return (
+            f"ChkTeX {version} on Windows may mishandle lines longer than 509 bytes "
+            "(BUFSIZ limit), which can shift line numbers or miss issues. Wrap long "
+            "lines or upgrade ChkTeX when a newer build is available."
+        )
+    return None
+
+
+def _validate_check_latex_path(file_path: str) -> Path:
+    requested = Path(file_path).expanduser()
+    if requested.suffix.lower() != ".tex":
+        raise ValueError("file_path must point to a .tex file.")
+    if requested.is_symlink():
+        raise PermissionError("Symbolic links cannot be checked.")
+    target = resolve_safe_path(file_path, require_writable=False)
+    ensure_not_sensitive(target)
+    if not target.exists() or not target.is_file():
+        raise FileNotFoundError(f"TeX file not found: {target}")
+    _validate_directory(target.parent, require_writable=False)
+    return target
+
+
+def _chktex_arguments(
+    binary: str,
+    help_text: str,
+    target: Path,
+    ignore_flags: list[str],
+) -> list[str]:
+    if not re.search(r"(?m)^\s*-f\b", help_text):
+        raise RuntimeError("chktex does not support the required -f format flag.")
+    if ignore_flags and not re.search(r"(?m)^\s*-n\b", help_text):
+        raise RuntimeError("chktex does not support the -n warning suppression flag.")
+    arguments = [binary, "-q", "-v0"]
+    if re.search(r"(?m)^\s*-I\b", help_text):
+        arguments.append("-I0")
+    arguments.extend(["-f", _CHKTEX_FORMAT])
+    arguments.extend(ignore_flags)
+    arguments.append(f".{os.sep}{target.name}")
+    return arguments
+
+
+def _to_int(value: str) -> int:
+    try:
+        return int(value.strip())
+    except ValueError:
+        return 0
+
+
+def _parse_chktex_output(
+    output: str,
+    max_issues: int,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    issues: list[dict[str, Any]] = []
+    issues_count = 0
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(_CHKTEX_FIELD_SEP, 6)
+        if len(parts) != 7:
+            continue
+        file_name, line_str, col_str, len_str, kind, code_str, message = parts
+        issues_count += 1
+        if len(issues) < max_issues:
+            issues.append(
+                {
+                    "file": file_name.strip()[:300],
+                    "line": _to_int(line_str),
+                    "column": _to_int(col_str),
+                    "length": _to_int(len_str),
+                    "kind": kind.strip()[:50],
+                    "code": _to_int(code_str),
+                    "message": message.strip()[:500],
+                }
+            )
+    return issues, issues_count, issues_count > max_issues
+
+
+def _chktex_result(
+    status: str,
+    target: Path,
+    chktex_version: str | None,
+    issues: list[dict[str, Any]],
+    issues_count: int,
+    truncated: bool,
+    started_at: float,
+    note: str | None,
+    warnings: list[str],
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "file_path": str(target),
+        "chktex_version": chktex_version,
+        "issues": issues,
+        "issues_count": issues_count,
+        "truncated": truncated,
+        "duration_seconds": round(time.monotonic() - started_at, 3),
+        "note": note,
+        "warnings": warnings[:20],
+    }
+
+
+def _check_latex_sync(
+    file_path: str,
+    max_issues: int,
+    timeout_seconds: int,
+) -> dict[str, Any]:
+    started_at = time.monotonic()
+    if isinstance(max_issues, bool) or not isinstance(max_issues, int) or not 1 <= max_issues <= 500:
+        raise ValueError("max_issues must be an integer between 1 and 500.")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not 1 <= timeout_seconds <= 110
+    ):
+        raise ValueError("timeout_seconds must be an integer between 1 and 110.")
+    target = _validate_check_latex_path(file_path)
+    ignore_flags = _parse_chktex_ignore_warnings(CHKTEX_IGNORE_WARNINGS)
+    binary = _locate_engine("chktex")
+    if binary is None:
+        return _chktex_result(
+            "unavailable",
+            target,
+            None,
+            [],
+            0,
+            False,
+            started_at,
+            None,
+            [
+                "chktex was not found. Install MiKTeX or TeX Live with chktex, "
+                "or configure LATEX_BIN_DIR."
+            ],
+        )
+    try:
+        version_text, help_text = _aux_tool_info(binary, started_at + timeout_seconds)
+    except subprocess.TimeoutExpired:
+        return _chktex_result(
+            "timeout",
+            target,
+            None,
+            [],
+            0,
+            False,
+            started_at,
+            None,
+            ["Timed out while inspecting chktex."],
+        )
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return _chktex_result(
+            "unavailable",
+            target,
+            None,
+            [],
+            0,
+            False,
+            started_at,
+            None,
+            [f"Could not inspect chktex: {exc}"],
+        )
+    chktex_version = _extract_chktex_version(version_text)
+    note = _chktex_windows_note(chktex_version)
+    try:
+        arguments = _chktex_arguments(binary, help_text, target, ignore_flags)
+    except RuntimeError as exc:
+        return _chktex_result(
+            "unavailable",
+            target,
+            chktex_version,
+            [],
+            0,
+            False,
+            started_at,
+            note,
+            [str(exc)],
+        )
+    remaining = timeout_seconds - (time.monotonic() - started_at)
+    if remaining <= 0:
+        return _chktex_result(
+            "timeout",
+            target,
+            chktex_version,
+            [],
+            0,
+            False,
+            started_at,
+            note,
+            ["Timed out while preparing chktex."],
+        )
+    try:
+        returncode, stdout, stderr = _run_bounded_command(
+            arguments,
+            cwd=target.parent,
+            timeout=remaining,
+            capture_output=True,
+        )
+    except subprocess.TimeoutExpired:
+        return _chktex_result(
+            "timeout",
+            target,
+            chktex_version,
+            [],
+            0,
+            False,
+            started_at,
+            note,
+            ["chktex timed out."],
+        )
+    except OSError as exc:
+        return _chktex_result(
+            "unavailable",
+            target,
+            chktex_version,
+            [],
+            0,
+            False,
+            started_at,
+            note,
+            [f"Could not start chktex: {exc}"],
+        )
+    issues, issues_count, truncated = _parse_chktex_output(stdout, max_issues)
+    warnings = [
+        line.strip()[:500]
+        for line in stderr.splitlines()
+        if line.strip()
+    ][:20]
+    for warning in warnings:
+        if _CHKTEX_LONG_LINE_WARNING.search(warning) and note is None:
+            note = warning
+            break
+    has_fatal_stderr = any(
+        "Unable to open" in warning or "ERROR --" in warning
+        for warning in warnings
+    )
+    if returncode in {0, 2, 3} and not (returncode == 0 and issues_count == 0 and has_fatal_stderr):
+        status = "success"
+    else:
+        status = "error"
+    return _chktex_result(
+        status,
+        target,
+        chktex_version,
+        issues,
+        issues_count,
+        truncated,
+        started_at,
+        note,
+        warnings,
+    )
+
+
+async def check_latex(
+    file_path: str,
+    max_issues: int = 50,
+    timeout_seconds: int = 30,
+) -> dict[str, Any]:
+    return await asyncio.to_thread(
+        _check_latex_sync,
+        file_path,
+        max_issues,
+        timeout_seconds,
+    )
+
+
+def _extract_bib_version(tool: str, version_text: str | None) -> str | None:
+    if not version_text:
+        return None
+    if tool == "biber":
+        match = _BIBER_VERSION_PATTERN.search(version_text)
+        if match:
+            return match.group(1)
+    first_line = next((line.strip() for line in version_text.splitlines() if line.strip()), "")
+    return first_line[:160] or None
+
+
+def _validate_bib_paths(
+    file_path: str,
+    requested_tool: str,
+) -> tuple[str, Path, Path, Path, Path]:
+    if requested_tool not in {"auto", "biber", "bibtex"}:
+        raise ValueError("tool must be 'auto', 'biber', or 'bibtex'.")
+    requested = Path(file_path).expanduser()
+    suffix = requested.suffix.lower()
+    if suffix not in _BIB_ALLOWED_SUFFIXES:
+        raise ValueError("file_path must point to a .tex, .aux, or .bcf file.")
+    if requested.is_symlink():
+        raise PermissionError("Symbolic links cannot be processed.")
+    target = resolve_safe_path(file_path, require_writable=True)
+    ensure_not_sensitive(target)
+    work_dir = _validate_directory(target.parent, require_writable=True)
+    _ensure_no_sensitive_descendants(work_dir)
+    job = target.stem
+    bcf_path = work_dir / f"{job}.bcf"
+    aux_path = work_dir / f"{job}.aux"
+    bbl_path = work_dir / f"{job}.bbl"
+    log_path = work_dir / f"{job}.blg"
+    _safe_output_file(bbl_path)
+    _safe_output_file(log_path)
+    if suffix == ".tex" and not target.is_file():
+        raise FileNotFoundError(f"TeX file not found: {target}")
+    if suffix in {".aux", ".bcf"} and not target.is_file():
+        raise FileNotFoundError(
+            f"Auxiliary file not found: {target.name}. Run compile_latex first."
+        )
+    if requested_tool == "auto":
+        if bcf_path.is_symlink():
+            raise PermissionError(f"Symbolic link is not allowed: {bcf_path.name}")
+        if bcf_path.is_file():
+            selected_tool = "biber"
+            input_file = bcf_path
+        else:
+            if aux_path.is_symlink():
+                raise PermissionError(f"Symbolic link is not allowed: {aux_path.name}")
+            if aux_path.is_file():
+                selected_tool = "bibtex"
+                input_file = aux_path
+            else:
+                raise FileNotFoundError(
+                    f"No bibliography auxiliary file ({bcf_path.name} or {aux_path.name}) "
+                    "found. Run compile_latex first."
+                )
+    elif requested_tool == "biber":
+        if bcf_path.is_symlink():
+            raise PermissionError(f"Symbolic link is not allowed: {bcf_path.name}")
+        if not bcf_path.is_file():
+            raise FileNotFoundError(
+                f"Biber control file not found: {bcf_path.name}. Run compile_latex first."
+            )
+        selected_tool = "biber"
+        input_file = bcf_path
+    else:
+        if aux_path.is_symlink():
+            raise PermissionError(f"Symbolic link is not allowed: {aux_path.name}")
+        if not aux_path.is_file():
+            raise FileNotFoundError(
+                f"BibTeX auxiliary file not found: {aux_path.name}. Run compile_latex first."
+            )
+        selected_tool = "bibtex"
+        input_file = aux_path
+    ensure_not_sensitive(input_file)
+    return selected_tool, work_dir, input_file, bbl_path, log_path
+
+
+def _bib_arguments(
+    binary: str,
+    tool: str,
+    help_text: str,
+    input_file: Path,
+    validate_datamodel: bool,
+) -> list[str]:
+    arguments = [binary]
+    if tool == "biber":
+        if re.search(r"(?m)^\s*--onlylog(?:\s|$|=|,)", help_text):
+            arguments.append("--onlylog")
+        if validate_datamodel:
+            if not re.search(r"(?m)^\s*--validate-datamodel(?:\s|$|=|\|)", help_text):
+                raise RuntimeError(
+                    "The installed biber binary does not support --validate-datamodel."
+                )
+            arguments.append("--validate-datamodel")
+    else:
+        disable_installer = re.search(
+            r"(?m)^\s*(-{1,2}disable-installer)(?:\s|$|=)",
+            help_text,
+        )
+        if disable_installer:
+            arguments.append(disable_installer.group(1))
+    arguments.append(f".{os.sep}{input_file.name}")
+    return arguments
+
+
+def _append_unique(items: list[str], seen: set[str], value: str, limit: int) -> None:
+    cleaned = value.strip()
+    if not cleaned or cleaned in seen:
+        return
+    seen.add(cleaned)
+    if len(items) < limit:
+        items.append(cleaned[:200])
+
+
+def _parse_biber_log(
+    log_text: str,
+) -> tuple[list[str], list[str], list[str], int, int]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    missing_citations: list[str] = []
+    missing_seen: set[str] = set()
+    errors_count = 0
+    warnings_count = 0
+    summary_errors = 0
+    summary_warnings = 0
+    for line in log_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        error_match = _BIBER_ERROR_LINE.search(stripped)
+        if error_match:
+            errors_count += 1
+            if len(errors) < 30:
+                errors.append(error_match.group(2).strip()[:500])
+            continue
+        warn_match = _BIBER_WARN_LINE.search(stripped)
+        if warn_match:
+            message = warn_match.group(1).strip()
+            warnings_count += 1
+            if len(warnings) < 30:
+                warnings.append(message[:500])
+            cite_match = _BIBER_MISSING_CITE.search(message)
+            if cite_match:
+                _append_unique(
+                    missing_citations,
+                    missing_seen,
+                    cite_match.group(1),
+                    _MAX_BIB_MISSING_CITATIONS,
+                )
+            continue
+        err_sum = _BIBER_SUMMARY_ERRORS.search(stripped)
+        if err_sum:
+            summary_errors = max(summary_errors, int(err_sum.group(1)))
+            continue
+        warn_sum = _BIBER_SUMMARY_WARNINGS.search(stripped)
+        if warn_sum:
+            summary_warnings = max(summary_warnings, int(warn_sum.group(1)))
+    errors_count = max(errors_count, summary_errors)
+    warnings_count = max(warnings_count, summary_warnings)
+    return errors, warnings, missing_citations, errors_count, warnings_count
+
+
+def _parse_bibtex_log(
+    log_text: str,
+) -> tuple[list[str], list[str], list[str], int, int]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    missing_citations: list[str] = []
+    missing_seen: set[str] = set()
+    errors_count = 0
+    warnings_count = 0
+    for line in log_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("Warning--"):
+            warnings_count += 1
+            if len(warnings) < 30:
+                warnings.append(stripped[:500])
+            cite_match = _BIBTEX_MISSING_CITE.search(stripped)
+            if cite_match:
+                _append_unique(
+                    missing_citations,
+                    missing_seen,
+                    cite_match.group(1),
+                    _MAX_BIB_MISSING_CITATIONS,
+                )
+            continue
+        if any(pattern.search(stripped) for pattern in _BIBTEX_ERROR_PATTERNS):
+            errors_count += 1
+            if len(errors) < 30:
+                errors.append(stripped[:500])
+    return errors, warnings, missing_citations, errors_count, warnings_count
+
+
+def _parse_bib_log(
+    tool: str,
+    log_text: str,
+) -> tuple[list[str], list[str], list[str], int, int]:
+    if tool == "biber":
+        return _parse_biber_log(log_text)
+    return _parse_bibtex_log(log_text)
+
+
+def _bib_result(
+    status: str,
+    tool: str,
+    tool_version: str | None,
+    validate_datamodel: bool,
+    started_at: float,
+    bbl_path: Path,
+    log_path: Path,
+    errors: list[str],
+    warnings: list[str],
+    missing_citations: list[str],
+    errors_count: int,
+    warnings_count: int,
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "tool": tool,
+        "tool_version": tool_version,
+        "validate_datamodel": validate_datamodel,
+        "duration_seconds": round(time.monotonic() - started_at, 3),
+        "bbl_path": str(bbl_path),
+        "bbl_exists": bbl_path.is_file(),
+        "log_path": str(log_path),
+        "errors": errors[:30],
+        "warnings": warnings[:30],
+        "missing_citations": missing_citations[:_MAX_BIB_MISSING_CITATIONS],
+        "errors_count": errors_count,
+        "warnings_count": warnings_count,
+    }
+
+
+def _run_bib_sync(
+    file_path: str,
+    tool: str,
+    validate_datamodel: bool,
+    timeout_seconds: int,
+) -> dict[str, Any]:
+    started_at = time.monotonic()
+    if not isinstance(validate_datamodel, bool):
+        raise ValueError("validate_datamodel must be a boolean.")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not 1 <= timeout_seconds <= 110
+    ):
+        raise ValueError("timeout_seconds must be an integer between 1 and 110.")
+    selected_tool, work_dir, input_file, bbl_path, log_path = _validate_bib_paths(
+        file_path,
+        tool,
+    )
+    binary = _locate_engine(selected_tool)
+    if binary is None:
+        return _bib_result(
+            "unavailable",
+            selected_tool,
+            None,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            [
+                f"{selected_tool} was not found. Install MiKTeX or TeX Live, "
+                "or configure LATEX_BIN_DIR."
+            ],
+            [],
+            0,
+            1,
+        )
+    try:
+        version_text, help_text = _aux_tool_info(binary, started_at + timeout_seconds)
+    except subprocess.TimeoutExpired:
+        return _bib_result(
+            "timeout",
+            selected_tool,
+            None,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            [f"Timed out while inspecting {selected_tool}."],
+            [],
+            0,
+            1,
+        )
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return _bib_result(
+            "unavailable",
+            selected_tool,
+            None,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            [f"Could not inspect {selected_tool}: {exc}"],
+            [],
+            0,
+            1,
+        )
+    tool_version = _extract_bib_version(selected_tool, version_text)
+    try:
+        arguments = _bib_arguments(
+            binary,
+            selected_tool,
+            help_text,
+            input_file,
+            validate_datamodel,
+        )
+    except RuntimeError as exc:
+        return _bib_result(
+            "unavailable",
+            selected_tool,
+            tool_version,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            [str(exc)],
+            [],
+            0,
+            1,
+        )
+    remaining = timeout_seconds - (time.monotonic() - started_at)
+    if remaining <= 0:
+        return _bib_result(
+            "timeout",
+            selected_tool,
+            tool_version,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            [f"Timed out while preparing {selected_tool}."],
+            [],
+            0,
+            1,
+        )
+    if not _COMPILE_LOCK.acquire(timeout=remaining):
+        return _bib_result(
+            "timeout",
+            selected_tool,
+            tool_version,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            [],
+            ["Timed out waiting for another LaTeX or bibliography task to finish."],
+            [],
+            0,
+            1,
+        )
+    try:
+        remaining = timeout_seconds - (time.monotonic() - started_at)
+        if remaining <= 0:
+            return _bib_result(
+                "timeout",
+                selected_tool,
+                tool_version,
+                validate_datamodel,
+                started_at,
+                bbl_path,
+                log_path,
+                [],
+                [f"Timed out while preparing {selected_tool}."],
+                [],
+                0,
+                1,
+            )
+        try:
+            returncode, stdout, stderr = _run_bounded_command(
+                arguments,
+                cwd=work_dir,
+                timeout=remaining,
+                capture_output=True,
+            )
+        except subprocess.TimeoutExpired:
+            return _bib_result(
+                "timeout",
+                selected_tool,
+                tool_version,
+                validate_datamodel,
+                started_at,
+                bbl_path,
+                log_path,
+                [],
+                [f"{selected_tool} timed out."],
+                [],
+                0,
+                1,
+            )
+        except OSError as exc:
+            return _bib_result(
+                "unavailable",
+                selected_tool,
+                tool_version,
+                validate_datamodel,
+                started_at,
+                bbl_path,
+                log_path,
+                [],
+                [f"Could not start {selected_tool}: {exc}"],
+                [],
+                0,
+                1,
+            )
+        log_text = _read_log(log_path)
+        if not log_text and (stdout or stderr):
+            log_text = "\n".join(part for part in (stdout, stderr) if part)
+        errors, warnings, missing_citations, errors_count, warnings_count = _parse_bib_log(
+            selected_tool,
+            log_text,
+        )
+        if validate_datamodel and selected_tool == "bibtex":
+            warnings.append(
+                "validate_datamodel only applies to biber and was ignored for bibtex."
+            )
+            warnings_count += 1
+        if not log_path.is_file():
+            warnings.append(f"{selected_tool} did not produce a .blg log file.")
+            warnings_count += 1
+        if returncode != 0 or errors_count > 0 or (not log_path.is_file() and not bbl_path.is_file()):
+            status = "error"
+        else:
+            status = "success"
+        return _bib_result(
+            status,
+            selected_tool,
+            tool_version,
+            validate_datamodel,
+            started_at,
+            bbl_path,
+            log_path,
+            errors,
+            warnings,
+            missing_citations,
+            errors_count,
+            warnings_count,
+        )
+    finally:
+        _COMPILE_LOCK.release()
+
+
+async def run_bib(
+    file_path: str,
+    tool: BibTool = "auto",
+    validate_datamodel: bool = False,
+    timeout_seconds: int = 60,
+) -> dict[str, Any]:
+    if tool not in {"auto", "biber", "bibtex"}:
+        raise ValueError("tool must be 'auto', 'biber', or 'bibtex'.")
+    return await asyncio.to_thread(
+        _run_bib_sync,
+        file_path,
+        tool,
+        validate_datamodel,
+        timeout_seconds,
+    )
+
+
 def register_latex_tools(mcp: FastMCP) -> None:
     mcp.tool(
         description=(
@@ -701,3 +1596,15 @@ def register_latex_tools(mcp: FastMCP) -> None:
             "with shell escape disabled and return structured PDF and log diagnostics"
         )
     )(compile_latex)
+    mcp.tool(
+        description=(
+            "Lint a .tex document inside allowed directories with chktex using "
+            "fixed safe flags and return structured issues"
+        )
+    )(check_latex)
+    mcp.tool(
+        description=(
+            "Run biber or bibtex for a .tex, .aux, or .bcf file inside allowed "
+            "writable directories and return bounded .blg diagnostics"
+        )
+    )(run_bib)

@@ -9,6 +9,7 @@ from config import (
     get_allowed_dirs,
 )
 from tools import register_tools
+from tools.pdf import cleanup_ocr_cache
 
 mcp = FastMCP(SERVER_NAME)
 register_tools(mcp)
@@ -16,6 +17,7 @@ register_tools(mcp)
 
 if __name__ == "__main__":
     get_allowed_dirs()
+    cleanup_ocr_cache()
     mcp.run(
         transport="http",
         host=MCP_HOST,

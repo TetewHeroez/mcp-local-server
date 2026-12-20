@@ -57,11 +57,23 @@ OCR_WORKER_IDLE_SECONDS = float(os.getenv("OCR_WORKER_IDLE_SECONDS", "120"))
 OCR_WORKER_MAX_PAGES = int(os.getenv("OCR_WORKER_MAX_PAGES", "5"))
 OCR_WORKER_MAX_RSS_MB = int(os.getenv("OCR_WORKER_MAX_RSS_MB", "2048"))
 OCR_CACHE_DIR = Path(__file__).resolve().parent / ".ocr_cache"
+OCR_CACHE_TTL_DAYS = float(os.getenv("OCR_CACHE_TTL_DAYS", "30"))
+OCR_CACHE_MAX_MB = float(os.getenv("OCR_CACHE_MAX_MB", "100"))
 LATEX_DEFAULT_ENGINE = os.getenv("LATEX_DEFAULT_ENGINE", "lualatex").strip().lower()
 LATEX_BIN_DIR = os.getenv("LATEX_BIN_DIR", "").strip()
 LATEX_DISTRO = os.getenv("LATEX_DISTRO", "auto").strip().lower()
 LATEX_TIMEOUT_SECONDS = int(os.getenv("LATEX_TIMEOUT_SECONDS", "90"))
 LATEX_MAX_RUNS = int(os.getenv("LATEX_MAX_RUNS", "3"))
+CHKTEX_IGNORE_WARNINGS = os.getenv("CHKTEX_IGNORE_WARNINGS", "").strip()
+JOBS_DIR = Path(__file__).resolve().parent / ".jobs"
+JOB_MAX_CONCURRENT = int(os.getenv("JOB_MAX_CONCURRENT", "1"))
+JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "24"))
+TRANSCRIBE_CACHE_DIR = Path(__file__).resolve().parent / ".transcribe_cache"
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto"
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "auto").strip().lower() or "auto"
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small").strip() or "small"
+WHISPER_DEFAULT_LANGUAGE = os.getenv("WHISPER_DEFAULT_LANGUAGE", "ja").strip().lower() or "ja"
+WHISPER_WORKER_IDLE_SECONDS = float(os.getenv("WHISPER_WORKER_IDLE_SECONDS", "60"))
 SENSITIVE_FILE_PATTERNS = (
     ".env",
     ".env.*",

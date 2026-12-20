@@ -202,6 +202,28 @@ class OCRWorkerManager:
         with self._lock:
             self._stop_worker_locked()
 
+    def status(self) -> dict[str, int | float | bool] | None:
+        with self._lock:
+            process = self._process
+            if process is None or process.poll() is not None:
+                return None
+            status: dict[str, int | float | bool] = {
+                "alive": True,
+                "pages_processed": self._pages_processed,
+            }
+            try:
+                import psutil
+
+                status["rss_mb"] = round(
+                    psutil.Process(process.pid).memory_info().rss / (1024 * 1024),
+                    1,
+                )
+            except ImportError:
+                pass
+            except psutil.Error:
+                pass
+            return status
+
     def _ensure_worker_locked(self, profile_key: str) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process
