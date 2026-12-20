@@ -57,6 +57,11 @@ OCR_WORKER_IDLE_SECONDS = float(os.getenv("OCR_WORKER_IDLE_SECONDS", "120"))
 OCR_WORKER_MAX_PAGES = int(os.getenv("OCR_WORKER_MAX_PAGES", "5"))
 OCR_WORKER_MAX_RSS_MB = int(os.getenv("OCR_WORKER_MAX_RSS_MB", "2048"))
 OCR_CACHE_DIR = Path(__file__).resolve().parent / ".ocr_cache"
+LATEX_DEFAULT_ENGINE = os.getenv("LATEX_DEFAULT_ENGINE", "lualatex").strip().lower()
+LATEX_BIN_DIR = os.getenv("LATEX_BIN_DIR", "").strip()
+LATEX_DISTRO = os.getenv("LATEX_DISTRO", "auto").strip().lower()
+LATEX_TIMEOUT_SECONDS = int(os.getenv("LATEX_TIMEOUT_SECONDS", "90"))
+LATEX_MAX_RUNS = int(os.getenv("LATEX_MAX_RUNS", "3"))
 SENSITIVE_FILE_PATTERNS = (
     ".env",
     ".env.*",

@@ -6,7 +6,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 
 ## Features
 
-- Fourteen MCP tools for listing, reading, editing, searching, copying, hashing, moving, and managing files and directories.
+- Fifteen MCP tools for listing, reading, editing, searching, copying, hashing, moving, compiling LaTeX, and managing files and directories.
 - A local web UI for browsing and managing allowed directories.
 - Cloudflare Named Tunnel and PM2 deployment for remote MCP access and process management.
 
@@ -23,6 +23,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/search.py` | Search and directory-tree tools |
 | `tools/pdf.py` | PDF text extraction tool |
 | `tools/ocr_worker.py` | Recyclable subprocess for OCR inference |
+| `tools/latex.py` | Restricted LaTeX compilation and log diagnostics |
 | `tools/__init__.py` | Registers tool groups |
 | `ui.py`, `ui.html` | Local web UI |
 | `pyproject.toml`, `uv.lock`, `requirements.txt` | Project metadata, locked dependencies, and pip requirements |
@@ -80,6 +81,11 @@ Edit `.env` and configure at least:
 - `OCR_WORKER_IDLE_SECONDS`: shut down the OCR subprocess after this many idle seconds; defaults to `120`.
 - `OCR_WORKER_MAX_PAGES`: recycle the OCR subprocess after this many successful pages; defaults to `5`.
 - `OCR_WORKER_MAX_RSS_MB`: recycle the subprocess after a page if its resident memory reaches this limit; defaults to `2048` MB. RSS monitoring uses `psutil`.
+- `LATEX_DEFAULT_ENGINE`: default engine for `compile_latex` when `engine="auto"` and no valid TeX magic comment is present; defaults to `lualatex`.
+- `LATEX_BIN_DIR`: optional directory containing the LaTeX engine binaries; leave empty to search `PATH`.
+- `LATEX_DISTRO`: use `auto`, `miktex`, or `texlive` to select safe engine flags; defaults to `auto` detection from the engine version.
+- `LATEX_TIMEOUT_SECONDS`: default compile timeout in seconds; defaults to `90` and is capped at `110`.
+- `LATEX_MAX_RUNS`: maximum passes for `runs="auto"`; defaults to `3` and accepts values from `1` to `3`.
 
 Restart the MCP server after changing `.env` or application code so the new settings take effect.
 
@@ -92,6 +98,14 @@ The default `OCR_MODE=full` uses YomiToku's `DocumentAnalyzer`. Set `OCR_MODE=oc
 If the worker reports an out-of-memory error, `read_pdf` discards it and retries that page in a fresh worker with `OCR` mode, the lite recognizer, a smaller batch and width budget, one crop worker, and a reduced detector limit. After a successful fallback, only one OCR page is processed in that `read_pdf` call; later OCR pages are reported through the existing `truncated` and `next_start_page` fields. If fallback also fails, the warning includes summaries of both profiles. The existing path validation, sensitive-file restrictions, structured response, and `.ocr_cache` behavior are unchanged.
 
 OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
+
+## Compile LaTeX documents
+
+`compile_latex` compiles a `.tex` file into a PDF only when the source and output directories are inside `ALLOWED_DIRS`, writable, and free of blacklisted sensitive filenames. It accepts an allowlisted engine, `runs="auto"` or one to three passes, an optional output directory, auxiliary-file cleanup, and a timeout. Automatic engine selection checks the first lines for `% !TeX program = ...`, then uses `LATEX_DEFAULT_ENGINE`. Automatic passes repeat only when the log requests a rerun. Results include the PDF status and size plus bounded error and warning summaries; the full log is never returned.
+
+Install [MiKTeX](https://miktex.org/download) or [TeX Live](https://www.tug.org/texlive/) on the server computer and ensure the selected engine is on `PATH`, or set `LATEX_BIN_DIR`. The server does not require LaTeX at startup: if an engine is missing or its required safety flags are unavailable, the tool reports an `unavailable` result. Concurrent compilations are limited to one. Changing `.env` settings or application code requires restarting the MCP server.
+
+Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no-shell-escape` for TeX Live), uses non-interactive/error-stop options, and disables the LuaLaTeX socket library when supported. This prevents `\write18` system commands, but it does not sandbox TeX file access. In particular, LuaLaTeX's `io.open` remains available because `--safer` breaks common `luaotfload`/`fontspec` workflows. Compile only trusted documents in allowed directories. Packages such as `minted` that require shell escape are not supported.
 
 YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
 
@@ -146,6 +160,7 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `create_directory` | Creates a directory and missing parent directories |
 | `move_file` | Moves a file between allowed directories |
 | `copy_file` | Copies a file between allowed directories |
+| `compile_latex` | Compiles a trusted `.tex` file with shell escape disabled |
 | `hash_file` | Calculates a file's SHA-256 hash |
 | `trash_file` | Moves a file or directory to the Windows Recycle Bin |
 
