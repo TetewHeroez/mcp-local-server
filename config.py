@@ -29,6 +29,22 @@ SKIP_DIRS = {
 }
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
+OCR_DEVICE = os.getenv("OCR_DEVICE", "auto").strip().lower() or "auto"
+OCR_MAX_PAGES_PER_CALL = int(os.getenv("OCR_MAX_PAGES_PER_CALL", "2"))
+OCR_MIN_TEXT_CHARS = int(os.getenv("OCR_MIN_TEXT_CHARS", "20"))
+OCR_DEFAULT_DPI = int(os.getenv("OCR_DEFAULT_DPI", "200"))
+OCR_DEFAULT_LITE = os.getenv("OCR_DEFAULT_LITE", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+OCR_DEFAULT_IGNORE_RUBY = os.getenv(
+    "OCR_DEFAULT_IGNORE_RUBY",
+    "false",
+).strip().lower() in {"1", "true", "yes", "on"}
+OCR_TIMEOUT_SECONDS = float(os.getenv("OCR_TIMEOUT_SECONDS", "90"))
+OCR_CACHE_DIR = Path(__file__).resolve().parent / ".ocr_cache"
 SENSITIVE_FILE_PATTERNS = (
     ".env",
     ".env.*",

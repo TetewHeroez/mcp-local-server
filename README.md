@@ -2,7 +2,7 @@
 
 A Windows-focused [FastMCP](https://github.com/jlowin/fastmcp) server for managing local files through clients that support the Model Context Protocol (MCP). The project provides an HTTP MCP server and a local web UI.
 
-MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, text reads are limited to 2 MB, and `read_pdf` extracts up to 20 pages per request.
+MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, text reads are limited to 2 MB, and `read_pdf` accepts up to 20 PDF pages per request while limiting OCR to a smaller configurable batch.
 
 ## Features
 
@@ -24,7 +24,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/pdf.py` | PDF text extraction tool |
 | `tools/__init__.py` | Registers tool groups |
 | `ui.py`, `ui.html` | Local web UI |
-| `pyproject.toml`, `uv.lock` | Project metadata and locked Python dependencies |
+| `pyproject.toml`, `uv.lock`, `requirements.txt` | Project metadata, locked dependencies, and pip requirements |
 | `.env.example` | Local configuration template |
 | `launcher.js` | Forwards process output and signals for PM2 |
 | `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
@@ -34,7 +34,7 @@ Create `.env` and `ecosystem.config.js` locally from their examples; both local 
 ## Requirements
 
 - Windows 10/11
-- Python 3.11 or later
+- Python 3.11 through 3.13 for this project; YomiToku itself supports Python 3.10 through 3.13
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for Python environments and dependencies
 - [Node.js LTS and npm](https://nodejs.org/en/download) for PM2
 - PM2 for managing the server and tunnel processes
@@ -47,14 +47,14 @@ Run these commands in PowerShell:
 ```powershell
 git clone "https://github.com/<owner>/<repository>.git"
 Set-Location "<repository>"
-uv sync
+uv venv --seed
 Copy-Item .env.example .env
 npm install --global pm2
 ```
 
-`uv sync` creates `.venv` and installs the dependencies listed in `pyproject.toml` and `uv.lock` (FastMCP, pypdf, python-dotenv, and send2trash). Use `uv sync`; you do not need a `requirements.txt` or `pip install`.
+The project uses `uv` to create and run its virtual environment. Install the selected PyTorch build and project dependencies as described in [OCR for scanned PDFs](#ocr-for-scanned-pdfs). This keeps dependencies inside `.venv`; do not install them into the global Python environment.
 
-The project sets `package = false`, so `uv` manages only the environment and dependencies. Run the application from the source with `uv run python server.py`.
+The project sets `package = false`, so `uv` manages the environment while the application runs from source. When installing through `requirements.txt`, use `uv run --no-sync` so `uv` does not replace the selected PyTorch build. The locked `uv sync` workflow is also available when using the default PyTorch package source.
 
 Install Node.js/npm and `cloudflared` before deploying with PM2. Cloudflare's [Windows installation instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) cover `cloudflared`.
 
@@ -64,13 +64,45 @@ Edit `.env` and configure at least:
 - `READ_ONLY_DIRS`: optional directories that MCP tools may read but never modify, separated by `;`. All descendants inherit read-only access. Leave empty to keep all allowed directories writable.
 - `MCP_PATH`: replace the placeholder with a random, hard-to-guess path.
 - `MCP_ALLOWED_HOSTS`: set the local hosts used by your MCP client. Add the public hostname only when using the tunnel.
+- `OCR_DEVICE`: use `auto` to select CUDA when available and CPU otherwise, or override with `cpu`, `cuda`, or `cuda:<index>`.
+- `OCR_MAX_PAGES_PER_CALL`: maximum OCR pages processed in one call; defaults to `2` and accepts values from `1` to `3`.
+- `OCR_MIN_TEXT_CHARS`: in `auto` mode, OCR pages whose extracted text contains fewer non-whitespace characters than this threshold; defaults to `20`.
+- `OCR_DEFAULT_DPI`: render resolution for OCR; defaults to `200` and is limited to `72`–`300`.
+- `OCR_DEFAULT_LITE`: use YomiToku's lighter text-recognition model by default; defaults to `true`.
+- `OCR_DEFAULT_IGNORE_RUBY`: omit detected ruby/furigana text by default; defaults to `false`.
+- `OCR_TIMEOUT_SECONDS`: total OCR time budget per `read_pdf` call; defaults to `90`.
+
+Restart the MCP server after changing `.env` or application code so the new settings take effect.
+
+## OCR for scanned PDFs
+
+`read_pdf` uses the required YomiToku `DocumentAnalyzer` as an OCR fallback for scanned pages. OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
+
+YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
+
+Choose the PyTorch build before installing `requirements.txt`. The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
+
+```powershell
+.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+For CUDA inference, use the [official PyTorch installation selector](https://pytorch.org/get-started/locally/) to choose a build compatible with the installed NVIDIA driver, install that build into `.venv` first, and then install the project requirements:
+
+```powershell
+$env:PYTORCH_INDEX_URL = Read-Host "PyTorch wheel index URL from the official selector"
+.venv\Scripts\python.exe -m pip install torch torchvision --index-url $env:PYTORCH_INDEX_URL
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+The requirements include `yomitoku` and `pypdfium2`; the latter renders only requested PDF pages for OCR. YomiToku's `lite` mode selects `parseq-tiny-dynw-v4` and enables its dynamic-width optimizations. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
 
 ## Run locally
 
 To test the server directly:
 
 ```powershell
-uv run python server.py
+uv run --no-sync python server.py
 ```
 
 By default, the server listens on `127.0.0.1:8000`. The MCP endpoint is `http://127.0.0.1:8000` followed by the value of `MCP_PATH` in `.env`. Add this URL to your MCP client as an HTTP/Streamable HTTP server.
@@ -78,7 +110,7 @@ By default, the server listens on `127.0.0.1:8000`. The MCP endpoint is `http://
 To start the web UI in a separate terminal:
 
 ```powershell
-uv run python ui.py
+uv run --no-sync python ui.py
 ```
 
 The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not expose its port to the internet.
@@ -95,7 +127,7 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `search_files` | Searches file names or contents |
 | `get_tree` | Displays a directory tree with depth and entry limits |
 | `get_file_info` | Returns a file's type, size, modification time, and line count |
-| `read_pdf` | Extracts text from a page range |
+| `read_pdf` | Extracts text from a page range and optionally OCRs scanned pages |
 | `create_directory` | Creates a directory and missing parent directories |
 | `move_file` | Moves a file between allowed directories |
 | `copy_file` | Copies a file between allowed directories |

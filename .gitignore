@@ -6,3 +6,4 @@ config.yml
 ecosystem.config.js
 .DS_Store
 sandbox/
+.ocr_cache/

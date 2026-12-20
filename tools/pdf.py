@@ -1,18 +1,279 @@
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Callable, Literal, TypedDict, cast
+
 from fastmcp import FastMCP
 from pypdf import PdfReader
 
+from config import (
+    OCR_CACHE_DIR,
+    OCR_DEFAULT_DPI,
+    OCR_DEFAULT_IGNORE_RUBY,
+    OCR_DEFAULT_LITE,
+    OCR_DEVICE,
+    OCR_MAX_PAGES_PER_CALL,
+    OCR_MIN_TEXT_CHARS,
+    OCR_TIMEOUT_SECONDS,
+    get_allowed_dirs,
+    get_read_only_dirs,
+)
 from security import ensure_not_sensitive, resolve_safe_path
 
+OCRAnalyzer = Callable[[object], tuple[object, ...]]
+OCRMethod = Literal["text", "ocr", "ocr_cache"]
 
-def read_pdf(
+_ANALYZERS: dict[
+    tuple[str, bool, bool],
+    tuple[OCRAnalyzer, threading.Lock],
+] = {}
+_ANALYZER_INIT_LOCK = threading.Lock()
+
+
+class PDFPage(TypedDict):
+    page: int
+    method: OCRMethod
+    text: str
+
+
+def _paths_overlap(first: Path, second: Path) -> bool:
+    first_path = os.path.normcase(str(first.resolve()))
+    second_path = os.path.normcase(str(second.resolve()))
+    try:
+        common_path = os.path.commonpath((first_path, second_path))
+    except ValueError:
+        return False
+    return common_path in {first_path, second_path}
+
+
+def _get_cache_directory(warnings: list[str]) -> Path | None:
+    local_cache_root = Path(
+        os.getenv("LOCALAPPDATA", str(Path.home() / ".cache"))
+    )
+    candidates = (
+        OCR_CACHE_DIR,
+        local_cache_root / "mcp-local-server" / ".ocr_cache",
+        Path(tempfile.gettempdir()) / "mcp-local-server-ocr-cache",
+    )
+    protected_roots = get_allowed_dirs(require_configured=False) + get_read_only_dirs()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if any(_paths_overlap(resolved, root) for root in protected_roots):
+            continue
+        try:
+            resolved.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            warnings.append(f"OCR cache is unavailable at {resolved}: {exc}")
+            continue
+        return resolved
+    warnings.append(
+        "OCR cache is disabled because no cache directory outside configured roots is available."
+    )
+    return None
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _cache_file_path(
+    cache_directory: Path,
+    file_digest: str,
+    page_number: int,
+    lite: bool,
+    dpi: int,
+    ignore_ruby: bool,
+) -> Path:
+    cache_key = "\0".join(
+        (
+            file_digest,
+            str(page_number),
+            "yomitoku.DocumentAnalyzer",
+            str(lite),
+            str(dpi),
+            str(ignore_ruby),
+        )
+    )
+    key_digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
+    return cache_directory / f"{key_digest}.json"
+
+
+def _read_cached_text(cache_path: Path, warnings: list[str]) -> tuple[bool, str]:
+    try:
+        cached_data = json.loads(cache_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False, ""
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        warnings.append(f"Could not read OCR cache entry {cache_path}: {exc}")
+        return False, ""
+    if not isinstance(cached_data, dict) or not isinstance(cached_data.get("text"), str):
+        warnings.append(f"Ignoring invalid OCR cache entry: {cache_path}")
+        return False, ""
+    return True, cached_data["text"]
+
+
+def _write_cached_text(
+    cache_path: Path,
+    text: str,
+    warnings: list[str],
+) -> None:
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=cache_path.parent,
+            suffix=".tmp",
+            delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            json.dump({"text": text}, file, ensure_ascii=False)
+        temporary_path.replace(cache_path)
+    except OSError as exc:
+        warnings.append(f"Could not write OCR cache entry {cache_path}: {exc}")
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            try:
+                temporary_path.unlink()
+            except OSError as exc:
+                warnings.append(f"Could not remove temporary OCR cache file: {exc}")
+
+
+def _get_analyzer(
+    device_setting: str,
+    lite: bool,
+    ignore_ruby: bool,
+) -> tuple[OCRAnalyzer, threading.Lock]:
+    import torch
+    from yomitoku import DocumentAnalyzer
+
+    if device_setting == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    elif device_setting == "cpu":
+        device = "cpu"
+    elif device_setting == "cuda" or device_setting.startswith("cuda:"):
+        if not torch.cuda.is_available():
+            raise RuntimeError("OCR_DEVICE requests CUDA, but CUDA is not available.")
+        device = device_setting
+    else:
+        raise ValueError("OCR_DEVICE must be 'auto', 'cpu', or 'cuda'.")
+
+    key = (device, lite, ignore_ruby)
+    with _ANALYZER_INIT_LOCK:
+        analyzer_entry = _ANALYZERS.get(key)
+        if analyzer_entry is None:
+            configs: dict[str, object] = {}
+            if lite:
+                configs = {
+                    "ocr": {
+                        "text_recognizer": {
+                            "model_name": "parseq-tiny-dynw-v4",
+                            "dynamic_width": True,
+                            "batch_bucketing": True,
+                            "source_downscale": True,
+                        }
+                    }
+                }
+            analyzer = DocumentAnalyzer(
+                configs=configs,
+                device=device,
+                visualize=False,
+                ignore_ruby=ignore_ruby,
+                enable_dewarp=False,
+            )
+            analyzer_entry = (cast(OCRAnalyzer, analyzer), threading.Lock())
+            _ANALYZERS[key] = analyzer_entry
+    return analyzer_entry
+
+
+def _extract_ocr_text(result: object) -> str:
+    text_parts: list[str] = []
+    for paragraph in getattr(result, "paragraphs", ()):
+        text = getattr(paragraph, "contents", "")
+        if isinstance(text, str) and text.strip():
+            text_parts.append(text.strip())
+    for table in getattr(result, "tables", ()):
+        for cell in getattr(table, "cells", ()):
+            text = getattr(cell, "contents", "")
+            if isinstance(text, str) and text.strip():
+                text_parts.append(text.strip())
+    return "\n".join(text_parts)
+
+
+def _run_ocr_page(
+    file_path: Path,
+    page_number: int,
+    device: str,
+    lite: bool,
+    dpi: int,
+    ignore_ruby: bool,
+) -> str:
+    import numpy as np
+    import pypdfium2
+
+    document = pypdfium2.PdfDocument(str(file_path))
+    try:
+        page = document[page_number - 1]
+        try:
+            bitmap = page.render(scale=dpi / 72)
+            try:
+                rendered = np.array(bitmap.to_numpy(), copy=True)
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+    finally:
+        document.close()
+
+    if rendered.ndim != 3 or rendered.shape[2] < 3:
+        raise RuntimeError("The PDF renderer did not produce a color page image.")
+    image = np.ascontiguousarray(rendered[:, :, :3])
+    analyzer, inference_lock = _get_analyzer(device, lite, ignore_ruby)
+    with inference_lock:
+        result = analyzer(image)
+    if not result:
+        return ""
+    return _extract_ocr_text(result[0])
+
+
+async def read_pdf(
     file_path: str,
     start_page: int = 1,
     end_page: int | None = None,
-) -> dict[str, str | int]:
+    use_ocr: Literal["auto", "always", "never"] = "auto",
+    ignore_ruby: bool | None = None,
+    dpi: int | None = None,
+    lite: bool | None = None,
+) -> dict[str, object]:
     target = resolve_safe_path(file_path)
     ensure_not_sensitive(target)
     if not target.exists() or not target.is_file():
         raise FileNotFoundError(f"File not found: {target}")
+    if use_ocr not in {"auto", "always", "never"}:
+        raise ValueError("use_ocr must be 'auto', 'always', or 'never'.")
+    effective_ignore_ruby = (
+        OCR_DEFAULT_IGNORE_RUBY if ignore_ruby is None else ignore_ruby
+    )
+    effective_dpi = OCR_DEFAULT_DPI if dpi is None else dpi
+    effective_lite = OCR_DEFAULT_LITE if lite is None else lite
+    if use_ocr != "never":
+        if not 72 <= effective_dpi <= 300:
+            raise ValueError("dpi must be between 72 and 300.")
+        if not 1 <= OCR_MAX_PAGES_PER_CALL <= 3:
+            raise ValueError("OCR_MAX_PAGES_PER_CALL must be between 1 and 3.")
+        if OCR_TIMEOUT_SECONDS <= 0:
+            raise ValueError("OCR_TIMEOUT_SECONDS must be greater than zero.")
+    if use_ocr == "auto" and OCR_MIN_TEXT_CHARS < 0:
+        raise ValueError("OCR_MIN_TEXT_CHARS must not be negative.")
+
     reader = PdfReader(str(target))
     total_pages = len(reader.pages)
     final_page = end_page if end_page is not None else total_pages
@@ -20,13 +281,139 @@ def read_pdf(
         raise ValueError(f"Page range must be between 1 and {total_pages}.")
     if final_page - start_page + 1 > 20:
         raise ValueError("A maximum of 20 PDF pages can be read per request.")
-    content = "\n\n".join(
-        reader.pages[page_number - 1].extract_text() or ""
+
+    page_texts = {
+        page_number: reader.pages[page_number - 1].extract_text() or ""
         for page_number in range(start_page, final_page + 1)
-    )
+    }
+    warnings: list[str] = []
+    pages: list[PDFPage] = []
+    ocr_pages = 0
+    file_digest: str | None = None
+    cache_directory: Path | None = None
+    truncated = False
+    next_start_page: int | None = None
+    loop = asyncio.get_running_loop()
+    ocr_deadline = loop.time() + OCR_TIMEOUT_SECONDS
+    ocr_engine = None if use_ocr == "never" else "yomitoku.DocumentAnalyzer"
+
+    for page_number, text in page_texts.items():
+        needs_ocr = use_ocr == "always" or (
+            use_ocr == "auto" and len(text.strip()) < OCR_MIN_TEXT_CHARS
+        )
+        if not needs_ocr:
+            pages.append({"page": page_number, "method": "text", "text": text})
+            continue
+        if ocr_pages >= OCR_MAX_PAGES_PER_CALL:
+            truncated = True
+            next_start_page = page_number
+            warnings.append(
+                f"OCR page limit reached after {OCR_MAX_PAGES_PER_CALL} pages; continue from page {page_number}."
+            )
+            break
+        ocr_pages += 1
+        if cache_directory is None:
+            cache_directory = _get_cache_directory(warnings)
+        cache_path: Path | None = None
+        if cache_directory is not None:
+            remaining = ocr_deadline - loop.time()
+            if remaining <= 0:
+                truncated = True
+                next_start_page = page_number
+                warnings.append("OCR timed out before the next page could be processed.")
+                break
+            try:
+                if file_digest is None:
+                    file_digest = await asyncio.wait_for(
+                        asyncio.to_thread(_hash_file, target),
+                        timeout=remaining,
+                    )
+                cache_path = _cache_file_path(
+                    cache_directory,
+                    file_digest,
+                    page_number,
+                    effective_lite,
+                    effective_dpi,
+                    effective_ignore_ruby,
+                )
+            except asyncio.TimeoutError:
+                truncated = True
+                next_start_page = page_number
+                warnings.append(
+                    "OCR timed out while preparing the cache key; continue from this page."
+                )
+                break
+        if cache_path is not None:
+            cache_found, cached_text = _read_cached_text(cache_path, warnings)
+            if cache_found:
+                pages.append(
+                    {"page": page_number, "method": "ocr_cache", "text": cached_text}
+                )
+                if not cached_text.strip():
+                    warnings.append(f"OCR returned no text for page {page_number}.")
+                continue
+        remaining = ocr_deadline - loop.time()
+        if remaining <= 0:
+            truncated = True
+            next_start_page = page_number
+            warnings.append("OCR timed out before the next page could be processed.")
+            break
+        try:
+            ocr_text = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _run_ocr_page,
+                    target,
+                    page_number,
+                    OCR_DEVICE,
+                    effective_lite,
+                    effective_dpi,
+                    effective_ignore_ruby,
+                ),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            truncated = True
+            next_start_page = page_number
+            warnings.append(
+                f"OCR exceeded the {OCR_TIMEOUT_SECONDS:g}-second time limit; continue from page {page_number}."
+            )
+            break
+        except ModuleNotFoundError as exc:
+            truncated = True
+            next_start_page = page_number
+            warnings.append(
+                "OCR dependencies are missing. Install the project requirements with "
+                "'python -m pip install -r requirements.txt'. "
+                f"Missing module: {exc.name}."
+            )
+            break
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            truncated = True
+            next_start_page = page_number
+            warnings.append(f"OCR could not process page {page_number}: {exc}")
+            break
+        pages.append({"page": page_number, "method": "ocr", "text": ocr_text})
+        if not ocr_text.strip():
+            warnings.append(f"OCR returned no text for page {page_number}.")
+        if cache_path is not None:
+            _write_cached_text(cache_path, ocr_text, warnings)
+
+    if use_ocr == "never":
+        warnings.extend(
+            f"No extractable text found on page {page['page']}."
+            for page in pages
+            if not page["text"].strip()
+        )
+    content = "\n\n".join(page["text"] for page in pages)
     return {
-        "path": str(target),
+        "file_path": str(target),
         "total_pages": total_pages,
+        "pages": pages,
+        "ocr_engine": ocr_engine,
+        "truncated": truncated,
+        "next_start_page": next_start_page,
+        "warnings": warnings,
+        "path": str(target),
         "start_page": start_page,
         "end_page": final_page,
         "content": content,
@@ -34,4 +421,9 @@ def read_pdf(
 
 
 def register_pdf_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Extract text from a specified range of PDF pages")(read_pdf)
+    mcp.tool(
+        description=(
+            "Extract text from a PDF page range, with optional YomiToku OCR for "
+            "scanned pages and text-only structured results"
+        )
+    )(read_pdf)
