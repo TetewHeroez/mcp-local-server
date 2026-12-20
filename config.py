@@ -44,6 +44,18 @@ OCR_DEFAULT_IGNORE_RUBY = os.getenv(
     "false",
 ).strip().lower() in {"1", "true", "yes", "on"}
 OCR_TIMEOUT_SECONDS = float(os.getenv("OCR_TIMEOUT_SECONDS", "90"))
+OCR_MODE = os.getenv("OCR_MODE", "full").strip().lower() or "full"
+OCR_MAX_BATCH_SIZE = int(os.getenv("OCR_MAX_BATCH_SIZE", "16"))
+OCR_WIDTH_BUDGET = int(os.getenv("OCR_WIDTH_BUDGET", "4000"))
+OCR_NUM_WORKERS = int(os.getenv("OCR_NUM_WORKERS", "1"))
+OCR_DETECTOR_LIMIT_SIZE = (
+    int(os.getenv("OCR_DETECTOR_LIMIT_SIZE", "").strip())
+    if os.getenv("OCR_DETECTOR_LIMIT_SIZE", "").strip()
+    else None
+)
+OCR_WORKER_IDLE_SECONDS = float(os.getenv("OCR_WORKER_IDLE_SECONDS", "120"))
+OCR_WORKER_MAX_PAGES = int(os.getenv("OCR_WORKER_MAX_PAGES", "5"))
+OCR_WORKER_MAX_RSS_MB = int(os.getenv("OCR_WORKER_MAX_RSS_MB", "2048"))
 OCR_CACHE_DIR = Path(__file__).resolve().parent / ".ocr_cache"
 SENSITIVE_FILE_PATTERNS = (
     ".env",

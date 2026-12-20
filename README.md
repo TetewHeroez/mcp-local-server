@@ -22,6 +22,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/files.py` | File and directory operation tools |
 | `tools/search.py` | Search and directory-tree tools |
 | `tools/pdf.py` | PDF text extraction tool |
+| `tools/ocr_worker.py` | Recyclable subprocess for OCR inference |
 | `tools/__init__.py` | Registers tool groups |
 | `ui.py`, `ui.html` | Local web UI |
 | `pyproject.toml`, `uv.lock`, `requirements.txt` | Project metadata, locked dependencies, and pip requirements |
@@ -70,13 +71,27 @@ Edit `.env` and configure at least:
 - `OCR_DEFAULT_DPI`: render resolution for OCR; defaults to `200` and is limited to `72`–`300`.
 - `OCR_DEFAULT_LITE`: use YomiToku's lighter text-recognition model by default; defaults to `true`.
 - `OCR_DEFAULT_IGNORE_RUBY`: omit detected ruby/furigana text by default; defaults to `false`.
-- `OCR_TIMEOUT_SECONDS`: total OCR time budget per `read_pdf` call; defaults to `90`.
+- `OCR_TIMEOUT_SECONDS`: OCR time budget per `read_pdf` call; defaults to `90` seconds. A late out-of-memory failure can add up to `30` seconds for the fallback attempt.
+- `OCR_MODE`: use `full` for YomiToku `DocumentAnalyzer` or `ocr_only` for its two-model text detector and recognizer; defaults to `full`.
+- `OCR_MAX_BATCH_SIZE`: hard cap for recognizer batches; defaults to `16`, below YomiToku's default of `64`.
+- `OCR_WIDTH_BUDGET`: dynamic-width recognizer batch budget; defaults to `4000`, below YomiToku's default of `8000`.
+- `OCR_NUM_WORKERS`: recognizer crop-loading workers; defaults to `1`.
+- `OCR_DETECTOR_LIMIT_SIZE`: optional YomiToku text detector `data.limit_size` override; leave empty to use its model default.
+- `OCR_WORKER_IDLE_SECONDS`: shut down the OCR subprocess after this many idle seconds; defaults to `120`.
+- `OCR_WORKER_MAX_PAGES`: recycle the OCR subprocess after this many successful pages; defaults to `5`.
+- `OCR_WORKER_MAX_RSS_MB`: recycle the subprocess after a page if its resident memory reaches this limit; defaults to `2048` MB. RSS monitoring uses `psutil`.
 
 Restart the MCP server after changing `.env` or application code so the new settings take effect.
 
 ## OCR for scanned PDFs
 
-`read_pdf` uses the required YomiToku `DocumentAnalyzer` as an OCR fallback for scanned pages. OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
+`read_pdf` runs OCR in a separate Python subprocess using newline-delimited JSON over standard input/output; it does not open a network port. The worker is stopped after the configured idle period, page count, or RSS threshold, so the operating system can reclaim its model memory without restarting the MCP server. Worker timeouts, crashes, and errors also terminate the child process.
+
+The default `OCR_MODE=full` uses YomiToku's `DocumentAnalyzer`. Set `OCR_MODE=ocr_only` to use only YomiToku's `OCR` text detector and recognizer when layout and table analysis are not needed. With `OCR_DEFAULT_LITE=true`, both modes use `parseq-tiny-dynw-v4` with dynamic-width batching and bucketing. The batch-size, width-budget, worker-count, and optional detector-limit settings map to YomiToku's structured model configuration.
+
+If the worker reports an out-of-memory error, `read_pdf` discards it and retries that page in a fresh worker with `OCR` mode, the lite recognizer, a smaller batch and width budget, one crop worker, and a reduced detector limit. After a successful fallback, only one OCR page is processed in that `read_pdf` call; later OCR pages are reported through the existing `truncated` and `next_start_page` fields. If fallback also fails, the warning includes summaries of both profiles. The existing path validation, sensitive-file restrictions, structured response, and `.ocr_cache` behavior are unchanged.
+
+OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
 
 YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
 
@@ -95,7 +110,7 @@ $env:PYTORCH_INDEX_URL = Read-Host "PyTorch wheel index URL from the official se
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-The requirements include `yomitoku` and `pypdfium2`; the latter renders only requested PDF pages for OCR. YomiToku's `lite` mode selects `parseq-tiny-dynw-v4` and enables its dynamic-width optimizations. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
+The requirements include `yomitoku`, `pypdfium2`, `numpy`, and `psutil`; the PDF renderer processes only requested pages, and `psutil` enables OCR-worker RSS recycling. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
 
 ## Run locally
 
@@ -157,6 +172,17 @@ The tunnel makes the server reachable from outside the computer. MCP tools can r
    ```
 
 The deployment uses PM2 to keep the server and tunnel running. `ecosystem.config.js` contains machine-specific settings and is ignored by Git. Keep the MCP service bound to localhost behind the tunnel, and do not add the management UI port to the tunnel ingress.
+
+PM2 can also restart the MCP process if its total memory exceeds a limit. This is a separate safeguard from the OCR worker's own recycling:
+
+```javascript
+{
+  name: "mcp-server",
+  max_memory_restart: "2G"
+}
+```
+
+Set `max_memory_restart` on the server app in the PM2 ecosystem configuration and choose a limit suitable for the host. A PM2 restart interrupts active requests; normal OCR memory recovery should be handled by the worker first.
 
 ### Choose an ingress authentication method
 

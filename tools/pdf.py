@@ -1,11 +1,11 @@
 import asyncio
+import atexit
 import hashlib
 import json
 import os
 import tempfile
-import threading
 from pathlib import Path
-from typing import Callable, Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict
 
 from fastmcp import FastMCP
 from pypdf import PdfReader
@@ -16,22 +16,38 @@ from config import (
     OCR_DEFAULT_IGNORE_RUBY,
     OCR_DEFAULT_LITE,
     OCR_DEVICE,
+    OCR_DETECTOR_LIMIT_SIZE,
+    OCR_MAX_BATCH_SIZE,
+    OCR_MODE,
     OCR_MAX_PAGES_PER_CALL,
     OCR_MIN_TEXT_CHARS,
+    OCR_NUM_WORKERS,
     OCR_TIMEOUT_SECONDS,
+    OCR_WIDTH_BUDGET,
+    OCR_WORKER_IDLE_SECONDS,
+    OCR_WORKER_MAX_PAGES,
+    OCR_WORKER_MAX_RSS_MB,
     get_allowed_dirs,
     get_read_only_dirs,
 )
 from security import ensure_not_sensitive, resolve_safe_path
+from tools.ocr_worker import (
+    OCRWorkerError,
+    OCRWorkerManager,
+    OCRWorkerTimeout,
+    fallback_profile,
+    make_profile,
+    profile_summary,
+)
 
-OCRAnalyzer = Callable[[object], tuple[object, ...]]
 OCRMethod = Literal["text", "ocr", "ocr_cache"]
 
-_ANALYZERS: dict[
-    tuple[str, bool, bool],
-    tuple[OCRAnalyzer, threading.Lock],
-] = {}
-_ANALYZER_INIT_LOCK = threading.Lock()
+_OCR_WORKER = OCRWorkerManager(
+    idle_seconds=OCR_WORKER_IDLE_SECONDS,
+    max_pages=OCR_WORKER_MAX_PAGES,
+    max_rss_mb=OCR_WORKER_MAX_RSS_MB,
+)
+atexit.register(_OCR_WORKER.close)
 
 
 class PDFPage(TypedDict):
@@ -88,20 +104,24 @@ def _cache_file_path(
     cache_directory: Path,
     file_digest: str,
     page_number: int,
+    mode: str,
     lite: bool,
     dpi: int,
     ignore_ruby: bool,
+    detector_limit_size: int | None = None,
 ) -> Path:
-    cache_key = "\0".join(
-        (
-            file_digest,
-            str(page_number),
-            "yomitoku.DocumentAnalyzer",
-            str(lite),
-            str(dpi),
-            str(ignore_ruby),
-        )
-    )
+    engine_name = "DocumentAnalyzer" if mode == "full" else "OCR"
+    cache_parts = [
+        file_digest,
+        str(page_number),
+        f"yomitoku.{engine_name}",
+        str(lite),
+        str(dpi),
+        str(ignore_ruby),
+    ]
+    if detector_limit_size is not None:
+        cache_parts.append(f"detector_limit_size={detector_limit_size}")
+    cache_key = "\0".join(cache_parts)
     key_digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
     return cache_directory / f"{key_digest}.json"
 
@@ -147,101 +167,53 @@ def _write_cached_text(
                 warnings.append(f"Could not remove temporary OCR cache file: {exc}")
 
 
-def _get_analyzer(
-    device_setting: str,
-    lite: bool,
-    ignore_ruby: bool,
-) -> tuple[OCRAnalyzer, threading.Lock]:
-    import torch
-    from yomitoku import DocumentAnalyzer
-
-    if device_setting == "auto":
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    elif device_setting == "cpu":
-        device = "cpu"
-    elif device_setting == "cuda" or device_setting.startswith("cuda:"):
-        if not torch.cuda.is_available():
-            raise RuntimeError("OCR_DEVICE requests CUDA, but CUDA is not available.")
-        device = device_setting
-    else:
-        raise ValueError("OCR_DEVICE must be 'auto', 'cpu', or 'cuda'.")
-
-    key = (device, lite, ignore_ruby)
-    with _ANALYZER_INIT_LOCK:
-        analyzer_entry = _ANALYZERS.get(key)
-        if analyzer_entry is None:
-            configs: dict[str, object] = {}
-            if lite:
-                configs = {
-                    "ocr": {
-                        "text_recognizer": {
-                            "model_name": "parseq-tiny-dynw-v4",
-                            "dynamic_width": True,
-                            "batch_bucketing": True,
-                            "source_downscale": True,
-                        }
-                    }
-                }
-            analyzer = DocumentAnalyzer(
-                configs=configs,
-                device=device,
-                visualize=False,
-                ignore_ruby=ignore_ruby,
-                enable_dewarp=False,
-            )
-            analyzer_entry = (cast(OCRAnalyzer, analyzer), threading.Lock())
-            _ANALYZERS[key] = analyzer_entry
-    return analyzer_entry
-
-
-def _extract_ocr_text(result: object) -> str:
-    text_parts: list[str] = []
-    for paragraph in getattr(result, "paragraphs", ()):
-        text = getattr(paragraph, "contents", "")
-        if isinstance(text, str) and text.strip():
-            text_parts.append(text.strip())
-    for table in getattr(result, "tables", ()):
-        for cell in getattr(table, "cells", ()):
-            text = getattr(cell, "contents", "")
-            if isinstance(text, str) and text.strip():
-                text_parts.append(text.strip())
-    return "\n".join(text_parts)
-
-
-def _run_ocr_page(
-    file_path: Path,
+async def _run_ocr_with_fallback(
+    target: Path,
     page_number: int,
-    device: str,
-    lite: bool,
     dpi: int,
-    ignore_ruby: bool,
-) -> str:
-    import numpy as np
-    import pypdfium2
-
-    document = pypdfium2.PdfDocument(str(file_path))
+    profile: dict[str, Any],
+    deadline: float,
+) -> tuple[str, bool, str | None]:
+    request = {
+        "file_path": str(target),
+        "page_number": page_number,
+        "dpi": dpi,
+    }
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise OCRWorkerTimeout("OCR timed out before the worker could start.")
     try:
-        page = document[page_number - 1]
+        text = await asyncio.to_thread(_OCR_WORKER.run, request, profile, remaining)
+        return text, False, None
+    except OCRWorkerError as initial_error:
+        if not initial_error.is_oom:
+            raise
+        reduced_profile = fallback_profile(profile)
+        fallback_remaining = max(
+            deadline - asyncio.get_running_loop().time(),
+            min(30.0, OCR_TIMEOUT_SECONDS),
+        )
         try:
-            bitmap = page.render(scale=dpi / 72)
-            try:
-                rendered = np.array(bitmap.to_numpy(), copy=True)
-            finally:
-                bitmap.close()
-        finally:
-            page.close()
-    finally:
-        document.close()
-
-    if rendered.ndim != 3 or rendered.shape[2] < 3:
-        raise RuntimeError("The PDF renderer did not produce a color page image.")
-    image = np.ascontiguousarray(rendered[:, :, :3])
-    analyzer, inference_lock = _get_analyzer(device, lite, ignore_ruby)
-    with inference_lock:
-        result = analyzer(image)
-    if not result:
-        return ""
-    return _extract_ocr_text(result[0])
+            text = await asyncio.to_thread(
+                _OCR_WORKER.run,
+                request,
+                reduced_profile,
+                fallback_remaining,
+            )
+        except (OCRWorkerError, OCRWorkerTimeout) as fallback_error:
+            fallback_cause = (
+                fallback_error.is_oom
+                if isinstance(fallback_error, OCRWorkerError)
+                else False
+            )
+            raise OCRWorkerError(
+                "OCR ran out of memory with profile "
+                f"({profile_summary(profile)}) and fallback profile "
+                f"({profile_summary(reduced_profile)}) also failed: "
+                f"{fallback_error}",
+                is_oom=fallback_cause,
+            ) from fallback_error
+        return text, True, profile_summary(reduced_profile)
 
 
 async def read_pdf(
@@ -264,6 +236,7 @@ async def read_pdf(
     )
     effective_dpi = OCR_DEFAULT_DPI if dpi is None else dpi
     effective_lite = OCR_DEFAULT_LITE if lite is None else lite
+    ocr_profile: dict[str, Any] | None = None
     if use_ocr != "never":
         if not 72 <= effective_dpi <= 300:
             raise ValueError("dpi must be between 72 and 300.")
@@ -271,6 +244,16 @@ async def read_pdf(
             raise ValueError("OCR_MAX_PAGES_PER_CALL must be between 1 and 3.")
         if OCR_TIMEOUT_SECONDS <= 0:
             raise ValueError("OCR_TIMEOUT_SECONDS must be greater than zero.")
+        ocr_profile = make_profile(
+            mode=OCR_MODE,
+            lite=effective_lite,
+            max_batch_size=OCR_MAX_BATCH_SIZE,
+            width_budget=OCR_WIDTH_BUDGET,
+            num_workers=OCR_NUM_WORKERS,
+            detector_limit_size=OCR_DETECTOR_LIMIT_SIZE,
+            device=OCR_DEVICE,
+            ignore_ruby=effective_ignore_ruby,
+        )
     if use_ocr == "auto" and OCR_MIN_TEXT_CHARS < 0:
         raise ValueError("OCR_MIN_TEXT_CHARS must not be negative.")
 
@@ -293,9 +276,16 @@ async def read_pdf(
     cache_directory: Path | None = None
     truncated = False
     next_start_page: int | None = None
+    fallback_used = False
     loop = asyncio.get_running_loop()
     ocr_deadline = loop.time() + OCR_TIMEOUT_SECONDS
-    ocr_engine = None if use_ocr == "never" else "yomitoku.DocumentAnalyzer"
+    ocr_engine = (
+        None
+        if use_ocr == "never"
+        else "yomitoku.DocumentAnalyzer"
+        if OCR_MODE == "full"
+        else "yomitoku.OCR"
+    )
 
     for page_number, text in page_texts.items():
         needs_ocr = use_ocr == "always" or (
@@ -304,6 +294,13 @@ async def read_pdf(
         if not needs_ocr:
             pages.append({"page": page_number, "method": "text", "text": text})
             continue
+        if fallback_used:
+            truncated = True
+            next_start_page = page_number
+            warnings.append(
+                f"OCR fallback processed one page; continue from page {page_number}."
+            )
+            break
         if ocr_pages >= OCR_MAX_PAGES_PER_CALL:
             truncated = True
             next_start_page = page_number
@@ -315,6 +312,7 @@ async def read_pdf(
         if cache_directory is None:
             cache_directory = _get_cache_directory(warnings)
         cache_path: Path | None = None
+        fallback_cache_path: Path | None = None
         if cache_directory is not None:
             remaining = ocr_deadline - loop.time()
             if remaining <= 0:
@@ -332,10 +330,24 @@ async def read_pdf(
                     cache_directory,
                     file_digest,
                     page_number,
+                    OCR_MODE,
                     effective_lite,
                     effective_dpi,
                     effective_ignore_ruby,
+                    OCR_DETECTOR_LIMIT_SIZE,
                 )
+                if ocr_profile is not None:
+                    reduced_profile = fallback_profile(ocr_profile)
+                    fallback_cache_path = _cache_file_path(
+                        cache_directory,
+                        file_digest,
+                        page_number,
+                        str(reduced_profile["mode"]),
+                        bool(reduced_profile["lite"]),
+                        effective_dpi,
+                        effective_ignore_ruby,
+                        reduced_profile["detector_limit_size"],
+                    )
             except asyncio.TimeoutError:
                 truncated = True
                 next_start_page = page_number
@@ -343,15 +355,24 @@ async def read_pdf(
                     "OCR timed out while preparing the cache key; continue from this page."
                 )
                 break
-        if cache_path is not None:
-            cache_found, cached_text = _read_cached_text(cache_path, warnings)
+        cache_candidates = [
+            path
+            for path in (cache_path, fallback_cache_path)
+            if path is not None
+        ]
+        for candidate in dict.fromkeys(cache_candidates):
+            cache_found, cached_text = _read_cached_text(candidate, warnings)
             if cache_found:
                 pages.append(
                     {"page": page_number, "method": "ocr_cache", "text": cached_text}
                 )
                 if not cached_text.strip():
                     warnings.append(f"OCR returned no text for page {page_number}.")
-                continue
+                break
+        else:
+            cache_found = False
+        if cache_found:
+            continue
         remaining = ocr_deadline - loop.time()
         if remaining <= 0:
             truncated = True
@@ -359,44 +380,49 @@ async def read_pdf(
             warnings.append("OCR timed out before the next page could be processed.")
             break
         try:
-            ocr_text = await asyncio.wait_for(
-                asyncio.to_thread(
-                    _run_ocr_page,
-                    target,
-                    page_number,
-                    OCR_DEVICE,
-                    effective_lite,
-                    effective_dpi,
-                    effective_ignore_ruby,
-                ),
-                timeout=remaining,
+            if ocr_profile is None:
+                raise RuntimeError("OCR profile was not initialized.")
+            ocr_text, used_fallback, fallback_summary = await _run_ocr_with_fallback(
+                target,
+                page_number,
+                effective_dpi,
+                ocr_profile,
+                ocr_deadline,
             )
-        except asyncio.TimeoutError:
+        except OCRWorkerTimeout as exc:
             truncated = True
             next_start_page = page_number
             warnings.append(
-                f"OCR exceeded the {OCR_TIMEOUT_SECONDS:g}-second time limit; continue from page {page_number}."
+                f"OCR worker timed out on page {page_number}: {exc}"
             )
             break
-        except ModuleNotFoundError as exc:
+        except OCRWorkerError as exc:
             truncated = True
             next_start_page = page_number
+            failed_profile = (
+                profile_summary(ocr_profile)
+                if ocr_profile is not None
+                else "unavailable"
+            )
             warnings.append(
-                "OCR dependencies are missing. Install the project requirements with "
-                "'python -m pip install -r requirements.txt'. "
-                f"Missing module: {exc.name}."
+                f"OCR could not process page {page_number} with profile "
+                f"({failed_profile}): {exc}"
             )
             break
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            truncated = True
-            next_start_page = page_number
-            warnings.append(f"OCR could not process page {page_number}: {exc}")
-            break
+        if used_fallback:
+            fallback_used = True
+            warnings.append(
+                f"OCR recovered from memory pressure using fallback profile "
+                f"({fallback_summary})."
+            )
         pages.append({"page": page_number, "method": "ocr", "text": ocr_text})
         if not ocr_text.strip():
             warnings.append(f"OCR returned no text for page {page_number}.")
-        if cache_path is not None:
-            _write_cached_text(cache_path, ocr_text, warnings)
+        successful_cache_path = (
+            fallback_cache_path if used_fallback else cache_path
+        )
+        if successful_cache_path is not None:
+            _write_cached_text(successful_cache_path, ocr_text, warnings)
 
     if use_ocr == "never":
         warnings.extend(
