@@ -1,3 +1,5 @@
+import threading
+
 from fastmcp import FastMCP
 
 from config import (
@@ -9,21 +11,57 @@ from config import (
     get_allowed_dirs,
 )
 from tools import register_tools
+from tools.audio import cleanup_transcribe_cache
+from tools.jobs import get_job_manager
 from tools.pdf import cleanup_ocr_cache
+
+_CLEANUP_INTERVAL_SECONDS = 6 * 3600
 
 mcp = FastMCP(SERVER_NAME)
 register_tools(mcp)
 
 
+def _run_cache_cleanups() -> None:
+    for task in (
+        cleanup_ocr_cache,
+        cleanup_transcribe_cache,
+        get_job_manager().cleanup_expired,
+    ):
+        try:
+            task()
+        except Exception:
+            pass
+
+
+def _start_periodic_cleanup(interval_seconds: float = _CLEANUP_INTERVAL_SECONDS) -> threading.Event:
+    stop_event = threading.Event()
+
+    def _loop() -> None:
+        while not stop_event.wait(interval_seconds):
+            _run_cache_cleanups()
+
+    worker = threading.Thread(
+        target=_loop,
+        name="mcp-cache-cleanup",
+        daemon=True,
+    )
+    worker.start()
+    return stop_event
+
+
 if __name__ == "__main__":
     get_allowed_dirs()
-    cleanup_ocr_cache()
-    mcp.run(
-        transport="http",
-        host=MCP_HOST,
-        port=MCP_PORT,
-        path=MCP_PATH,
-        stateless_http=True,
-        host_origin_protection=True,
-        allowed_hosts=ALLOWED_HOSTS,
-    )
+    _run_cache_cleanups()
+    cleanup_stop_event = _start_periodic_cleanup()
+    try:
+        mcp.run(
+            transport="http",
+            host=MCP_HOST,
+            port=MCP_PORT,
+            path=MCP_PATH,
+            stateless_http=True,
+            host_origin_protection=True,
+            allowed_hosts=ALLOWED_HOSTS,
+        )
+    finally:
+        cleanup_stop_event.set()

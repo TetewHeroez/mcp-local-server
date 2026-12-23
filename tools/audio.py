@@ -1,7 +1,10 @@
 import atexit
 import hashlib
 import json
+import os
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +12,8 @@ from fastmcp import FastMCP
 
 from config import (
     TRANSCRIBE_CACHE_DIR,
+    TRANSCRIBE_CACHE_MAX_MB,
+    TRANSCRIBE_CACHE_TTL_DAYS,
     WHISPER_COMPUTE_TYPE,
     WHISPER_DEFAULT_LANGUAGE,
     WHISPER_DEVICE,
@@ -24,6 +29,12 @@ from tools.whisper_worker import (
 
 _ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
 _LANGUAGE_PATTERN = re.compile(r"^[a-zA-Z]{2,8}(?:-[a-zA-Z]{2,8})?$")
+_TRANSCRIBE_CACHE_LOCK = threading.Lock()
+_TRANSCRIBE_CACHE_TMP_MAX_AGE_SECONDS = 300.0
+_TRANSCRIBE_CACHE_CLEANUP_INTERVAL_SECONDS = 300.0
+_TRANSCRIBE_CACHE_CLEANUP_WRITE_THRESHOLD = 10
+_TRANSCRIBE_CACHE_LAST_CLEANUP = 0.0
+_TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP = 0
 
 _WHISPER_WORKER = WhisperWorkerManager(
     idle_seconds=WHISPER_WORKER_IDLE_SECONDS,
@@ -91,30 +102,166 @@ def _cache_path(key: str) -> Path:
     return cache_dir / f"{key}.json"
 
 
-def _read_cache(target: Path) -> dict[str, Any] | None:
+def _is_safe_cache_file(entry: Path, cache_root: Path) -> bool:
+    if entry.is_symlink():
+        return False
+    if entry.suffix.lower() not in {".json", ".tmp"}:
+        return False
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
-        return None
-    return data
+        resolved = entry.resolve()
+    except OSError:
+        return False
+    if resolved == cache_root or not resolved.is_relative_to(cache_root):
+        return False
+    try:
+        return resolved.is_file()
+    except OSError:
+        return False
+
+
+def _cleanup_transcribe_cache_locked(
+    cache_directory: Path,
+    ttl_days: float | None = None,
+    max_mb: float | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, int]:
+    effective_ttl = TRANSCRIBE_CACHE_TTL_DAYS if ttl_days is None else ttl_days
+    effective_max_mb = TRANSCRIBE_CACHE_MAX_MB if max_mb is None else max_mb
+    if effective_ttl < 0 or effective_max_mb < 0:
+        raise ValueError("Transcribe cache limits must not be negative.")
+    now = time.time() if now_epoch is None else now_epoch
+    cache_root = cache_directory.resolve()
+    if not cache_root.exists() or not cache_root.is_dir():
+        return {"deleted_files": 0, "freed_bytes": 0, "remaining_files": 0, "remaining_bytes": 0}
+    try:
+        directory_items = list(cache_root.iterdir())
+    except OSError:
+        return {"deleted_files": 0, "freed_bytes": 0, "remaining_files": 0, "remaining_bytes": 0}
+    deleted_files = 0
+    freed_bytes = 0
+    entries: list[tuple[Path, float, int]] = []
+    tmp_cutoff = now - _TRANSCRIBE_CACHE_TMP_MAX_AGE_SECONDS
+    ttl_cutoff = now - (effective_ttl * 86400.0) if effective_ttl > 0 else None
+    for entry in directory_items:
+        if not _is_safe_cache_file(entry, cache_root):
+            continue
+        try:
+            stat_result = entry.stat()
+        except OSError:
+            continue
+        file_size = stat_result.st_size
+        file_mtime = stat_result.st_mtime
+        if entry.suffix.lower() == ".tmp":
+            if file_mtime < tmp_cutoff:
+                try:
+                    entry.unlink()
+                    deleted_files += 1
+                    freed_bytes += file_size
+                except OSError:
+                    pass
+            continue
+        if ttl_cutoff is not None and file_mtime < ttl_cutoff:
+            try:
+                entry.unlink()
+                deleted_files += 1
+                freed_bytes += file_size
+                continue
+            except OSError:
+                pass
+        entries.append((entry, file_mtime, file_size))
+    total_bytes = sum(item[2] for item in entries)
+    if effective_max_mb > 0:
+        max_bytes = int(effective_max_mb * 1024 * 1024)
+        if total_bytes > max_bytes:
+            target_bytes = int(max_bytes * 0.8)
+            remaining_entries: list[tuple[Path, float, int]] = []
+            for entry, file_mtime, file_size in sorted(entries, key=lambda item: item[1]):
+                if total_bytes > target_bytes:
+                    try:
+                        entry.unlink()
+                        deleted_files += 1
+                        freed_bytes += file_size
+                        total_bytes -= file_size
+                        continue
+                    except OSError:
+                        pass
+                remaining_entries.append((entry, file_mtime, file_size))
+            entries = remaining_entries
+    return {
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+        "remaining_files": len(entries),
+        "remaining_bytes": total_bytes,
+    }
+
+
+def cleanup_transcribe_cache(
+    cache_directory: Path | None = None,
+    ttl_days: float | None = None,
+    max_mb: float | None = None,
+) -> dict[str, int]:
+    global _TRANSCRIBE_CACHE_LAST_CLEANUP, _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP
+    target_dir = (
+        cache_directory
+        if cache_directory is not None
+        else resolve_internal_dir(TRANSCRIBE_CACHE_DIR, ".transcribe_cache")
+    )
+    with _TRANSCRIBE_CACHE_LOCK:
+        result = _cleanup_transcribe_cache_locked(
+            target_dir,
+            ttl_days=ttl_days,
+            max_mb=max_mb,
+        )
+        _TRANSCRIBE_CACHE_LAST_CLEANUP = time.monotonic()
+        _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP = 0
+        return result
+
+
+def _maybe_cleanup_after_write_locked(cache_directory: Path) -> None:
+    global _TRANSCRIBE_CACHE_LAST_CLEANUP, _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP
+    _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP += 1
+    now = time.monotonic()
+    elapsed = now - _TRANSCRIBE_CACHE_LAST_CLEANUP
+    if (
+        _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP >= _TRANSCRIBE_CACHE_CLEANUP_WRITE_THRESHOLD
+        or elapsed >= _TRANSCRIBE_CACHE_CLEANUP_INTERVAL_SECONDS
+    ):
+        _cleanup_transcribe_cache_locked(cache_directory)
+        _TRANSCRIBE_CACHE_LAST_CLEANUP = now
+        _TRANSCRIBE_CACHE_WRITES_SINCE_CLEANUP = 0
+
+
+def _read_cache(target: Path) -> dict[str, Any] | None:
+    with _TRANSCRIBE_CACHE_LOCK:
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("segments"), list):
+            return None
+        try:
+            os.utime(target, None)
+        except OSError:
+            pass
+        return data
 
 
 def _write_cache(target: Path, payload: dict[str, Any]) -> None:
     temporary_path = target.with_suffix(".tmp")
-    try:
-        temporary_path.write_text(
-            json.dumps(payload, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        temporary_path.replace(target)
-    except OSError:
-        if temporary_path.exists():
-            try:
-                temporary_path.unlink()
-            except OSError:
-                pass
+    with _TRANSCRIBE_CACHE_LOCK:
+        try:
+            temporary_path.write_text(
+                json.dumps(payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            temporary_path.replace(target)
+            _maybe_cleanup_after_write_locked(target.parent)
+        except OSError:
+            if temporary_path.exists():
+                try:
+                    temporary_path.unlink()
+                except OSError:
+                    pass
 
 
 def _build_job_output(

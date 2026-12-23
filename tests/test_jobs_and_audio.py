@@ -287,6 +287,83 @@ class JobsAndAudioTests(unittest.TestCase):
             self.assertIn("compute_type=int8", str(caught.exception))
             self.assertIsNone(manager._process)
 
+    def test_transcribe_cache_hit_refreshes_mtime_and_cleans_expired_and_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            cache_dir = Path(temporary_directory).resolve()
+            now = time.time()
+
+            stale_tmp = cache_dir / "old.tmp"
+            stale_tmp.write_text("partial", encoding="utf-8")
+            os.utime(stale_tmp, (now - 600, now - 600))
+
+            fresh_tmp = cache_dir / "fresh.tmp"
+            fresh_tmp.write_text("writing", encoding="utf-8")
+            os.utime(fresh_tmp, (now - 30, now - 30))
+
+            expired_json = cache_dir / "expired.json"
+            expired_json.write_text(json.dumps({"segments": [], "plain_text": "old"}), encoding="utf-8")
+            os.utime(expired_json, (now - 10 * 86400, now - 10 * 86400))
+
+            active_json = cache_dir / "active.json"
+            active_json.write_text(json.dumps({"segments": [], "plain_text": "ok"}), encoding="utf-8")
+            old_active_time = now - 3 * 86400
+            os.utime(active_json, (old_active_time, old_active_time))
+
+            data = audio._read_cache(active_json)
+            self.assertIsNotNone(data)
+            self.assertGreater(active_json.stat().st_mtime, old_active_time)
+
+            result = audio._cleanup_transcribe_cache_locked(
+                cache_dir,
+                ttl_days=7,
+                max_mb=0,
+                now_epoch=now,
+            )
+            self.assertFalse(stale_tmp.exists())
+            self.assertTrue(fresh_tmp.exists())
+            self.assertFalse(expired_json.exists())
+            self.assertTrue(active_json.exists())
+            self.assertEqual(result["deleted_files"], 2)
+            self.assertEqual(result["remaining_files"], 1)
+
+            created: list[Path] = []
+            for idx, age in enumerate((500, 400, 300, 200, 100)):
+                entry = cache_dir / f"q{idx}.json"
+                entry.write_text(json.dumps({"segments": [], "plain_text": "x" * 300000}), encoding="utf-8")
+                t = now - age
+                os.utime(entry, (t, t))
+                created.append(entry)
+
+            quota_result = audio._cleanup_transcribe_cache_locked(
+                cache_dir,
+                ttl_days=0,
+                max_mb=1.0,
+                now_epoch=now,
+            )
+            target_bytes = int(1.0 * 1024 * 1024 * 0.8)
+            self.assertLessEqual(quota_result["remaining_bytes"], target_bytes)
+            self.assertFalse(created[0].exists())
+            self.assertTrue(created[4].exists())
+
+    def test_server_run_cache_cleanups_runs_all_targets_resiliently(self) -> None:
+        import server
+
+        fake_manager = type("FakeManager", (), {"cleanup_expired": lambda self: calls.append("jobs")})()
+        calls: list[str] = []
+
+        def fail_ocr() -> None:
+            calls.append("ocr")
+            raise RuntimeError("ocr fail")
+
+        with (
+            patch("server.cleanup_ocr_cache", side_effect=fail_ocr),
+            patch("server.cleanup_transcribe_cache", side_effect=lambda: calls.append("transcribe")),
+            patch("server.get_job_manager", return_value=fake_manager),
+        ):
+            server._run_cache_cleanups()
+
+        self.assertEqual(calls, ["ocr", "transcribe", "jobs"])
+
 
 if __name__ == "__main__":
     unittest.main()
