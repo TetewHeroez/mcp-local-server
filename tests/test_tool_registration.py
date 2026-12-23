@@ -28,6 +28,7 @@ class ToolRegistrationTests(unittest.TestCase):
             "git_restore",
             "system_resources",
             "inspect_pdf",
+            "run_node_cmd",
         }.issubset(registry.tools))
 
 
