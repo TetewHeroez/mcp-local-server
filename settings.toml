@@ -1,0 +1,43 @@
+# Public runtime defaults for mcp-local-server.
+# Safe to commit. Secrets and host-specific paths belong in .env.
+# Any value here can still be overridden via environment variables.
+
+[ocr]
+device = "auto"
+max_pages_per_call = 2
+min_text_chars = 20
+default_dpi = 200
+default_lite = true
+default_ignore_ruby = false
+timeout_seconds = 90
+mode = "full"
+max_batch_size = 16
+width_budget = 4000
+num_workers = 1
+detector_limit_size = ""
+worker_idle_seconds = 120
+worker_max_pages = 5
+worker_max_rss_mb = 2048
+cache_ttl_days = 7
+cache_max_mb = 100
+
+[latex]
+default_engine = "lualatex"
+bin_dir = ""
+distro = "auto"
+timeout_seconds = 90
+max_runs = 3
+chktex_ignore_warnings = ""
+
+[jobs]
+max_concurrent = 1
+ttl_hours = 24
+
+[whisper]
+device = "auto"
+compute_type = "auto"
+model = "small"
+default_language = "ja"
+worker_idle_seconds = 60
+cache_ttl_days = 7
+cache_max_mb = 50

@@ -1,10 +1,74 @@
 import os
+import tomllib
 from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
-ENV_FILE = Path(__file__).resolve().parent / ".env"
+BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
+SETTINGS_FILE = BASE_DIR / "settings.toml"
 load_dotenv(ENV_FILE)
+
+
+def _load_settings() -> dict:
+    try:
+        with SETTINGS_FILE.open("rb") as handle:
+            data = tomllib.load(handle)
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+_SETTINGS = _load_settings()
+
+
+def _setting(section: str, key: str, env_name: str, default: object) -> object:
+    env_value = os.getenv(env_name)
+    if env_value is not None:
+        return env_value
+    section_data = _SETTINGS.get(section)
+    if isinstance(section_data, dict) and key in section_data:
+        return section_data[key]
+    return default
+
+
+def _setting_str(section: str, key: str, env_name: str, default: str) -> str:
+    value = str(_setting(section, key, env_name, default)).strip()
+    return value
+
+
+def _setting_int(section: str, key: str, env_name: str, default: int) -> int:
+    value = _setting(section, key, env_name, default)
+    if isinstance(value, bool):
+        return default
+    return int(value)
+
+
+def _setting_float(section: str, key: str, env_name: str, default: float) -> float:
+    value = _setting(section, key, env_name, default)
+    if isinstance(value, bool):
+        return default
+    return float(value)
+
+
+def _setting_bool(section: str, key: str, env_name: str, default: bool) -> bool:
+    value = _setting(section, key, env_name, default)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _setting_optional_int(
+    section: str,
+    key: str,
+    env_name: str,
+) -> int | None:
+    value = _setting(section, key, env_name, "")
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    return int(text) if text else None
+
 
 SERVER_NAME = os.getenv("SERVER_NAME", "mcp-local-server")
 MCP_HOST = os.getenv("MCP_HOST", "127.0.0.1")
@@ -29,53 +93,61 @@ SKIP_DIRS = {
 }
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
-OCR_DEVICE = os.getenv("OCR_DEVICE", "auto").strip().lower() or "auto"
-OCR_MAX_PAGES_PER_CALL = int(os.getenv("OCR_MAX_PAGES_PER_CALL", "2"))
-OCR_MIN_TEXT_CHARS = int(os.getenv("OCR_MIN_TEXT_CHARS", "20"))
-OCR_DEFAULT_DPI = int(os.getenv("OCR_DEFAULT_DPI", "200"))
-OCR_DEFAULT_LITE = os.getenv("OCR_DEFAULT_LITE", "true").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
-OCR_DEFAULT_IGNORE_RUBY = os.getenv(
-    "OCR_DEFAULT_IGNORE_RUBY",
-    "false",
-).strip().lower() in {"1", "true", "yes", "on"}
-OCR_TIMEOUT_SECONDS = float(os.getenv("OCR_TIMEOUT_SECONDS", "90"))
-OCR_MODE = os.getenv("OCR_MODE", "full").strip().lower() or "full"
-OCR_MAX_BATCH_SIZE = int(os.getenv("OCR_MAX_BATCH_SIZE", "16"))
-OCR_WIDTH_BUDGET = int(os.getenv("OCR_WIDTH_BUDGET", "4000"))
-OCR_NUM_WORKERS = int(os.getenv("OCR_NUM_WORKERS", "1"))
-OCR_DETECTOR_LIMIT_SIZE = (
-    int(os.getenv("OCR_DETECTOR_LIMIT_SIZE", "").strip())
-    if os.getenv("OCR_DETECTOR_LIMIT_SIZE", "").strip()
-    else None
+OCR_DEVICE = _setting_str("ocr", "device", "OCR_DEVICE", "auto").lower() or "auto"
+OCR_MAX_PAGES_PER_CALL = _setting_int("ocr", "max_pages_per_call", "OCR_MAX_PAGES_PER_CALL", 2)
+OCR_MIN_TEXT_CHARS = _setting_int("ocr", "min_text_chars", "OCR_MIN_TEXT_CHARS", 20)
+OCR_DEFAULT_DPI = _setting_int("ocr", "default_dpi", "OCR_DEFAULT_DPI", 200)
+OCR_DEFAULT_LITE = _setting_bool("ocr", "default_lite", "OCR_DEFAULT_LITE", True)
+OCR_DEFAULT_IGNORE_RUBY = _setting_bool(
+    "ocr", "default_ignore_ruby", "OCR_DEFAULT_IGNORE_RUBY", False
 )
-OCR_WORKER_IDLE_SECONDS = float(os.getenv("OCR_WORKER_IDLE_SECONDS", "120"))
-OCR_WORKER_MAX_PAGES = int(os.getenv("OCR_WORKER_MAX_PAGES", "5"))
-OCR_WORKER_MAX_RSS_MB = int(os.getenv("OCR_WORKER_MAX_RSS_MB", "2048"))
-OCR_CACHE_DIR = Path(__file__).resolve().parent / ".ocr_cache"
-OCR_CACHE_TTL_DAYS = float(os.getenv("OCR_CACHE_TTL_DAYS", "7"))
-OCR_CACHE_MAX_MB = float(os.getenv("OCR_CACHE_MAX_MB", "100"))
-LATEX_DEFAULT_ENGINE = os.getenv("LATEX_DEFAULT_ENGINE", "lualatex").strip().lower()
-LATEX_BIN_DIR = os.getenv("LATEX_BIN_DIR", "").strip()
-LATEX_DISTRO = os.getenv("LATEX_DISTRO", "auto").strip().lower()
-LATEX_TIMEOUT_SECONDS = int(os.getenv("LATEX_TIMEOUT_SECONDS", "90"))
-LATEX_MAX_RUNS = int(os.getenv("LATEX_MAX_RUNS", "3"))
-CHKTEX_IGNORE_WARNINGS = os.getenv("CHKTEX_IGNORE_WARNINGS", "").strip()
-JOBS_DIR = Path(__file__).resolve().parent / ".jobs"
-JOB_MAX_CONCURRENT = int(os.getenv("JOB_MAX_CONCURRENT", "1"))
-JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "24"))
-TRANSCRIBE_CACHE_DIR = Path(__file__).resolve().parent / ".transcribe_cache"
-TRANSCRIBE_CACHE_TTL_DAYS = float(os.getenv("TRANSCRIBE_CACHE_TTL_DAYS", "7"))
-TRANSCRIBE_CACHE_MAX_MB = float(os.getenv("TRANSCRIBE_CACHE_MAX_MB", "50"))
-WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "auto").strip().lower() or "auto"
-WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "auto").strip().lower() or "auto"
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small").strip() or "small"
-WHISPER_DEFAULT_LANGUAGE = os.getenv("WHISPER_DEFAULT_LANGUAGE", "ja").strip().lower() or "ja"
-WHISPER_WORKER_IDLE_SECONDS = float(os.getenv("WHISPER_WORKER_IDLE_SECONDS", "60"))
+OCR_TIMEOUT_SECONDS = _setting_float("ocr", "timeout_seconds", "OCR_TIMEOUT_SECONDS", 90.0)
+OCR_MODE = _setting_str("ocr", "mode", "OCR_MODE", "full").lower() or "full"
+OCR_MAX_BATCH_SIZE = _setting_int("ocr", "max_batch_size", "OCR_MAX_BATCH_SIZE", 16)
+OCR_WIDTH_BUDGET = _setting_int("ocr", "width_budget", "OCR_WIDTH_BUDGET", 4000)
+OCR_NUM_WORKERS = _setting_int("ocr", "num_workers", "OCR_NUM_WORKERS", 1)
+OCR_DETECTOR_LIMIT_SIZE = _setting_optional_int(
+    "ocr", "detector_limit_size", "OCR_DETECTOR_LIMIT_SIZE"
+)
+OCR_WORKER_IDLE_SECONDS = _setting_float(
+    "ocr", "worker_idle_seconds", "OCR_WORKER_IDLE_SECONDS", 120.0
+)
+OCR_WORKER_MAX_PAGES = _setting_int("ocr", "worker_max_pages", "OCR_WORKER_MAX_PAGES", 5)
+OCR_WORKER_MAX_RSS_MB = _setting_int("ocr", "worker_max_rss_mb", "OCR_WORKER_MAX_RSS_MB", 2048)
+OCR_CACHE_DIR = BASE_DIR / ".ocr_cache"
+OCR_CACHE_TTL_DAYS = _setting_float("ocr", "cache_ttl_days", "OCR_CACHE_TTL_DAYS", 7.0)
+OCR_CACHE_MAX_MB = _setting_float("ocr", "cache_max_mb", "OCR_CACHE_MAX_MB", 100.0)
+LATEX_DEFAULT_ENGINE = _setting_str(
+    "latex", "default_engine", "LATEX_DEFAULT_ENGINE", "lualatex"
+).lower()
+LATEX_BIN_DIR = _setting_str("latex", "bin_dir", "LATEX_BIN_DIR", "")
+LATEX_DISTRO = _setting_str("latex", "distro", "LATEX_DISTRO", "auto").lower()
+LATEX_TIMEOUT_SECONDS = _setting_int("latex", "timeout_seconds", "LATEX_TIMEOUT_SECONDS", 90)
+LATEX_MAX_RUNS = _setting_int("latex", "max_runs", "LATEX_MAX_RUNS", 3)
+CHKTEX_IGNORE_WARNINGS = _setting_str(
+    "latex", "chktex_ignore_warnings", "CHKTEX_IGNORE_WARNINGS", ""
+)
+JOBS_DIR = BASE_DIR / ".jobs"
+JOB_MAX_CONCURRENT = _setting_int("jobs", "max_concurrent", "JOB_MAX_CONCURRENT", 1)
+JOB_TTL_HOURS = _setting_float("jobs", "ttl_hours", "JOB_TTL_HOURS", 24.0)
+TRANSCRIBE_CACHE_DIR = BASE_DIR / ".transcribe_cache"
+TRANSCRIBE_CACHE_TTL_DAYS = _setting_float(
+    "whisper", "cache_ttl_days", "TRANSCRIBE_CACHE_TTL_DAYS", 7.0
+)
+TRANSCRIBE_CACHE_MAX_MB = _setting_float(
+    "whisper", "cache_max_mb", "TRANSCRIBE_CACHE_MAX_MB", 50.0
+)
+WHISPER_DEVICE = _setting_str("whisper", "device", "WHISPER_DEVICE", "auto").lower() or "auto"
+WHISPER_COMPUTE_TYPE = (
+    _setting_str("whisper", "compute_type", "WHISPER_COMPUTE_TYPE", "auto").lower() or "auto"
+)
+WHISPER_MODEL = _setting_str("whisper", "model", "WHISPER_MODEL", "small") or "small"
+WHISPER_DEFAULT_LANGUAGE = (
+    _setting_str("whisper", "default_language", "WHISPER_DEFAULT_LANGUAGE", "ja").lower() or "ja"
+)
+WHISPER_WORKER_IDLE_SECONDS = _setting_float(
+    "whisper", "worker_idle_seconds", "WHISPER_WORKER_IDLE_SECONDS", 60.0
+)
 SENSITIVE_FILE_PATTERNS = (
     ".env",
     ".env.*",
