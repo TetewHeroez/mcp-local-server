@@ -223,6 +223,7 @@ def _compiler_arguments(
     help_text: str,
     target: Path,
     output_dir: Path,
+    synctex: bool = True,
 ) -> list[str]:
     lowered_help = help_text.lower()
     if distro == "miktex":
@@ -251,12 +252,9 @@ def _compiler_arguments(
         file_line_flag = "-c-style-errors"
     else:
         raise RuntimeError("The LaTeX binary lacks file-line diagnostic support.")
-    if "synctex=number" in lowered_help:
-        synctex = "--synctex=0" if "--synctex" in lowered_help else "-synctex=0"
-    elif "synctex" in lowered_help:
-        synctex = "-synctex=0"
-    else:
+    if "synctex" not in lowered_help:
         raise RuntimeError("The LaTeX binary lacks SyncTeX control.")
+    synctex_flag = "--synctex" if "--synctex" in lowered_help else "-synctex"
     output_option = (
         "--output-directory="
         if "--output-directory" in lowered_help
@@ -267,7 +265,7 @@ def _compiler_arguments(
         "--interaction=nonstopmode",
         "--halt-on-error",
         file_line_flag,
-        synctex,
+        f"{synctex_flag}={int(synctex)}",
         shell_disable,
         *installer,
     ]
@@ -426,6 +424,7 @@ def _result(
     warnings_count: int,
 ) -> dict[str, Any]:
     pdf_exists = pdf_path.is_file()
+    synctex_path = pdf_path.with_suffix(".synctex.gz")
     pdf_size = pdf_path.stat().st_size if pdf_exists else None
     return {
         "status": status,
@@ -436,6 +435,8 @@ def _result(
         "pdf_path": str(pdf_path),
         "pdf_size_bytes": pdf_size,
         "pdf_exists": pdf_exists,
+        "synctex_path": str(synctex_path),
+        "synctex_exists": synctex_path.is_file(),
         "log_path": str(log_path),
         "errors": errors[:30],
         "warnings": warnings[:30],
@@ -451,6 +452,7 @@ def _compile_sync(
     output_dir: str | None,
     clean_aux: bool,
     timeout_seconds: int | None,
+    synctex: bool = True,
 ) -> dict[str, Any]:
     started_at = time.monotonic()
     timeout = LATEX_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
@@ -461,6 +463,8 @@ def _compile_sync(
     effective_timeout = min(timeout, 110)
     if not isinstance(clean_aux, bool):
         raise ValueError("clean_aux must be a boolean.")
+    if not isinstance(synctex, bool):
+        raise ValueError("synctex must be a boolean.")
     if runs != "auto" and (
         isinstance(runs, bool) or not isinstance(runs, int) or not 1 <= runs <= 3
     ):
@@ -474,6 +478,8 @@ def _compile_sync(
     generated_paths = (
         pdf_path,
         log_path,
+        pdf_path.with_suffix(".synctex.gz"),
+        pdf_path.with_suffix(".synctex"),
         *(output / f"{target.stem}{suffix}" for suffix in _AUXILIARY_SUFFIXES),
     )
     for generated in generated_paths:
@@ -541,6 +547,7 @@ def _compile_sync(
             help_text,
             target,
             output,
+            synctex,
         )
     except RuntimeError as exc:
         return _result(
@@ -681,6 +688,7 @@ async def compile_latex(
     output_dir: str | None = None,
     clean_aux: bool = False,
     timeout_seconds: int | None = None,
+    synctex: bool = True,
 ) -> dict[str, Any]:
     if engine not in {"auto", "lualatex", "xelatex", "pdflatex"}:
         raise ValueError("engine must be 'auto', 'lualatex', 'xelatex', or 'pdflatex'.")
@@ -692,6 +700,7 @@ async def compile_latex(
         output_dir,
         clean_aux,
         timeout_seconds,
+        synctex,
     )
 
 

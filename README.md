@@ -124,6 +124,8 @@ Filesystem write/edit/delete tools reject direct targets inside `.git`; deleting
 
 ## Compile LaTeX documents
 
+By default, `compile_latex` writes `<job>.synctex.gz` alongside the PDF so you can Ctrl+click in a compatible PDF viewer to jump to the source. Set `synctex=False` to disable generation. Cleanup with `clean_aux=True` preserves both `.synctex.gz` and `.synctex` files. Results include `synctex_path` and `synctex_exists` for the compressed file.
+
 `compile_latex` compiles a `.tex` file into a PDF only when the source and output directories are inside `ALLOWED_DIRS`, writable, and free of blacklisted sensitive filenames. It accepts an allowlisted engine, `runs="auto"` or one to three passes, an optional output directory, auxiliary-file cleanup, and a timeout. Automatic engine selection checks the first lines for `% !TeX program = ...`, then uses `LATEX_DEFAULT_ENGINE`. Automatic passes repeat only when the log requests a rerun. Results include the PDF status and size plus bounded error and warning summaries; the full log is never returned.
 
 Install [MiKTeX](https://miktex.org/download) or [TeX Live](https://www.tug.org/texlive/) on the server computer and ensure the selected engine is on `PATH`, or set `LATEX_BIN_DIR`. The server does not require LaTeX at startup: if an engine is missing or its required safety flags are unavailable, the tool reports an `unavailable` result. Concurrent compilations are limited to one. Changing `.env` settings or application code requires restarting the MCP server.

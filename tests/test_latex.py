@@ -1,3 +1,4 @@
+import asyncio
 import subprocess
 import sys
 import tempfile
@@ -108,6 +109,62 @@ class LatexTests(unittest.TestCase):
                 psutil.Process(child_pid).kill()
             parent.stdout.close()
 
+    def test_synctex_flags_and_auxiliary_cleanup(self) -> None:
+        for distro, prefix, security_flags in (
+            ("miktex", "--", "--disable-write18 --disable-installer"),
+            ("texlive", "-", "-no-shell-escape"),
+        ):
+            help_text = (
+                f"{security_flags} {prefix}interaction=MODE {prefix}halt-on-error\n"
+                f"{prefix}file-line-error\n{prefix}synctex=NUMBER\n{prefix}nosocket\n"
+            )
+            for options, value in (({}, 1), ({"synctex": False}, 0)):
+                with (
+                    self.subTest(distro=distro, options=options),
+                    tempfile.TemporaryDirectory() as tmp,
+                ):
+                    root = Path(tmp).resolve()
+                    source = root / "main.tex"
+                    source.touch()
+                    output = root / "build"
+                    output.mkdir()
+                    for suffix in (".pdf", ".aux", ".log"):
+                        (output / f"main{suffix}").touch()
+                    sync_file = output / "main.synctex.gz"
+                    plain_file = output / "main.synctex"
+                    if value:
+                        sync_file.touch()
+                        plain_file.touch()
+
+                    patches = self._patch_allowed_root(root)
+                    with patches[0], patches[1], patches[2], patches[3], patch(
+                        "tools.latex.LATEX_DISTRO", "auto",
+                    ), patch(
+                        "tools.latex._locate_engine", return_value="lualatex",
+                    ), patch(
+                        "tools.latex._engine_info", return_value=("", distro, help_text),
+                    ), patch("tools.latex.subprocess.Popen") as popen:
+                        popen.return_value.returncode = 0
+                        result = asyncio.run(
+                            latex.compile_latex(
+                                str(source),
+                                engine="lualatex",
+                                output_dir=str(output),
+                                clean_aux=True,
+                                **options,
+                            )
+                        )
+
+                    self.assertEqual(result["status"], "success", result["warnings"])
+                    flags = [arg for arg in popen.call_args.args[0] if "synctex=" in arg]
+                    self.assertEqual(flags, [f"{prefix}synctex={value}"])
+                    self.assertEqual(result["synctex_path"], str(sync_file))
+                    self.assertEqual(result["synctex_exists"], bool(value))
+                    self.assertEqual(sync_file.is_file(), bool(value))
+                    self.assertEqual(plain_file.is_file(), bool(value))
+                    self.assertTrue((output / "main.pdf").is_file())
+                    self.assertFalse((output / "main.aux").exists())
+
     def test_compiles_simple_tex_to_pdf(self) -> None:
         if latex._locate_engine("lualatex") is None:
             self.skipTest("No LaTeX engine is installed.")
@@ -143,6 +200,7 @@ class LatexTests(unittest.TestCase):
             ]
             source_exists = source.exists()
             pdf_exists_after = Path(result["pdf_path"]).is_file()
+            synctex_exists_after = (output_directory / "simple.synctex.gz").is_file()
             auxiliaries_exist = [path.exists() for path in generated_auxiliaries]
 
         self.assertEqual(result["status"], "success", result["warnings"])
@@ -152,6 +210,7 @@ class LatexTests(unittest.TestCase):
         self.assertEqual(result["runs_executed"], 1)
         self.assertTrue(source_exists)
         self.assertTrue(pdf_exists_after)
+        self.assertTrue(synctex_exists_after)
         self.assertTrue(all(not exists for exists in auxiliaries_exist))
 
     def test_available_engine_flags_compile_minimal_documents(self) -> None:
