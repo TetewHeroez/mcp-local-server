@@ -352,6 +352,8 @@ Each formatting preview groups the selected properties and target count in one `
 
 ### Creating a document
 
+`create_docx` uses Times New Roman for new documents, including titles and headings. Font sizes follow the paragraph styles. Existing documents keep their fonts unless you request a font change through `edit_docx`.
+
 Example creation:
 
 ```json

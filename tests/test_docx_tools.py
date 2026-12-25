@@ -485,6 +485,12 @@ class DocxToolsTests(unittest.TestCase):
         ])
         self.assertEqual(paragraphs[0].style.name, "Title")
         self.assertEqual(paragraphs[1].style.name, "Heading 2")
+        for name in ("Normal", "Title", "Heading 1", "Heading 2", "Heading 9", "Heading 1 Char"):
+            with self.subTest(style=name):
+                self.assert_explicit_font(document.styles[name], "Times New Roman")
+        defaults = document.styles.element.xpath("./w:docDefaults/w:rPrDefault/w:rPr/w:rFonts")
+        self.assertEqual(defaults[0].get(qn("w:ascii")), "Times New Roman")
+        self.assertNotIn(qn("w:asciiTheme"), defaults[0].attrib)
         self.assertTrue(paragraphs[2].runs[0].bold)
         self.assertTrue(paragraphs[2].runs[0].italic)
         self.assertEqual(paragraphs[2].alignment, WD_ALIGN_PARAGRAPH.CENTER)

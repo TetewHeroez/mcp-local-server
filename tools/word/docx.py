@@ -37,6 +37,10 @@ _MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 _MAX_ENTRIES = 2000
 _MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 _MAX_CHANGES = 50
+_DEFAULT_FONT_NAME = "Times New Roman"
+_FONT_THEME_ATTRIBUTES = {
+    qn(f"w:{name}") for name in ("asciiTheme", "hAnsiTheme", "cstheme", "csTheme", "eastAsiaTheme")
+}
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff"}
 _ALIGNMENT = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -980,12 +984,16 @@ def _replace_text(
 
 def _set_font_name(font: Font, name: str) -> None:
     font.name = name
-    # Word gives theme references precedence over the explicit script fonts.
     fonts = font._element.get_or_add_rPr().get_or_add_rFonts()
+    _set_script_fonts(fonts, name)
+
+
+def _set_script_fonts(fonts, name: str) -> None:
+    # Word gives theme references precedence over the explicit script fonts.
     for script in ("ascii", "hAnsi", "cs", "eastAsia"):
         fonts.set(qn(f"w:{script}"), name)
-    for theme in ("asciiTheme", "hAnsiTheme", "cstheme", "csTheme", "eastAsiaTheme"):
-        fonts.attrib.pop(qn(f"w:{theme}"), None)
+    for theme in _FONT_THEME_ATTRIBUTES:
+        fonts.attrib.pop(theme, None)
 
 
 def _format_font(font: Font, options: _Formatting) -> None:
@@ -1814,6 +1822,15 @@ def _add_picture(target: WordDocument | Run, source: Path, width: int | None) ->
         raise ValueError(f"Invalid or unsupported image: {source.name}") from exc
 
 
+def _set_document_font(document: WordDocument) -> None:
+    styles = document.styles
+    _set_font_name(styles["Normal"].font, _DEFAULT_FONT_NAME)
+    # The template defines its own theme fonts for titles and headings.
+    for fonts in styles.element.iter(qn("w:rFonts")):
+        if _FONT_THEME_ATTRIBUTES.intersection(fonts.attrib):
+            _set_script_fonts(fonts, _DEFAULT_FONT_NAME)
+
+
 def create_docx(
     file_path: str,
     blocks: _Blocks,
@@ -1825,6 +1842,7 @@ def create_docx(
     check_output(target, overwrite)
     validated = _BLOCK_INPUT.validate_python(blocks, strict=True)
     document = Document()
+    _set_document_font(document)
     if title is not None:
         if not isinstance(title, str):
             raise ValueError("title must be a string.")
@@ -1870,5 +1888,5 @@ def register_docx_tools(mcp: FastMCP) -> None:
         )
     )(edit_docx)
     mcp.tool(
-        description="Create a .docx from styled blocks and allowed local images in a writable directory"
+        description="Create a .docx with Times New Roman by default from styled blocks and allowed local images."
     )(create_docx)
