@@ -2,6 +2,7 @@ from fastmcp import FastMCP
 
 from tools.archives import register_archive_tools
 from tools.audio import register_audio_tools
+from tools.docx_tools import register_docx_tools
 from tools.files import register_file_tools
 from tools.git_tools import register_git_tools
 from tools.images import register_image_tools
@@ -17,6 +18,7 @@ from tools.web import register_web_tools
 def register_tools(mcp: FastMCP) -> None:
     register_file_tools(mcp)
     register_search_tools(mcp)
+    register_docx_tools(mcp)
     register_pdf_tools(mcp)
     register_image_tools(mcp)
     register_archive_tools(mcp)

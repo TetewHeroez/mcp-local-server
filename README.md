@@ -6,7 +6,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 
 ## Features
 
-- Twenty-eight MCP tools for local files, Git status and history, PDF inspection, system resources, controlled LaTeX workflows, async jobs, and local audio transcription.
+- 41 MCP tools for local files, Word documents, Git, PDFs, images, ZIP archives, public web access, system resources, controlled LaTeX workflows, async jobs, and local audio transcription.
 - A local web UI for browsing and managing allowed directories.
 - Cloudflare Named Tunnel and PM2 deployment for remote MCP access and process management.
 
@@ -22,6 +22,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/files.py` | File and directory operation tools |
 | `tools/search.py` | Search, batch replacement and directory trees |
 | `tools/pdf.py` | PDF text extraction and PNG rendering |
+| `tools/docx_tools.py` | Indexed Word reads, edit previews and document creation with python-docx |
 | `tools/images.py` | Image inspection and optimization with Pillow |
 | `tools/archives.py` | ZIP creation and extraction |
 | `tools/web.py` | Public HTTP(S) text retrieval and downloads |
@@ -126,6 +127,48 @@ The internal `.ocr_cache/` directory is pruned automatically at server startup a
 
 `git_commit(repo_path, message, paths=["notes.txt"])` previews repository-relative paths. Choose either `paths` or `all_changes=true`. Review `files_to_commit` and repeat with `confirm=true` for a local commit. Configure `user.name` and `user.email` in the local repository first. Sensitive candidates and unrelated staged changes block staging. The result includes the branch, commit hash and summary. No remote push is performed.
 
+## Word documents
+
+The Word tools use `python-docx` locally and accept only `.docx` files. Convert older `.doc` files first. Before reading or editing, the server checks the ZIP package for corruption and limits it to 25 MiB on disk, 2,000 entries and 100 MiB uncompressed. All document and image paths follow the existing directory, sensitive-file and Git metadata rules.
+
+1. Call `read_docx(file_path, include_headers_footers=true)` to locate text. Paragraph indices include empty paragraphs. Table, row and column indices also start at zero. The text budget covers paragraphs, table cells and optional section text together. It defaults to 25,000 characters and accepts up to 60,000. Check `truncated` for omitted content. Counts describe the entire body.
+2. Call `edit_docx` with 1–100 operations. Review `changes_count` and the first 50 before/after samples. The default preview runs in memory. Repeat the request with `confirm=true` to apply it to the current source. Supply `output_path` to edit a writable copy of a read-only source. Omitting it edits the original in place. Replacing a different existing file requires `overwrite=true`.
+3. Use `create_docx` to save a new document immediately. Set `overwrite=true` to replace an existing file. Both writing tools save to a temporary file in the destination folder and publish it atomically.
+
+Example edit preview:
+
+```json
+{
+  "file_path": "notes.docx",
+  "operations": [
+    {"op": "replace_text", "old_text": "Draft", "new_text": "Reviewed"},
+    {"op": "insert_paragraph", "index": "end", "text": "Next steps", "style": "Heading 2"}
+  ],
+  "confirm": false
+}
+```
+
+Paragraph operations use the original indices throughout a call. `insert_paragraph` inserts before an index or at `"end"`. Use `update_paragraph` and `delete_paragraph` for existing paragraphs. `update_table_cell` takes `table_index`, `row`, `col` and `text`. `add_table_row` takes `table_index` and one string per column in `cells`.
+
+`replace_text` matches literal text within a paragraph, including across styled runs. The replacement inherits the first matching run's formatting. Matching defaults to case-sensitive, all occurrences and tables included. Set `case_sensitive=false`, `replace_all=false`, `include_tables=false` or `include_headers_footers=true` to adjust scope.
+
+Example creation:
+
+```json
+{
+  "file_path": "notes.docx",
+  "title": "Meeting notes",
+  "blocks": [
+    {"type": "heading", "level": 1, "text": "Decisions"},
+    {"type": "paragraph", "text": "Draft", "bold": true, "align": "center"},
+    {"type": "bullet_list", "items": ["Review the proposal", "Assign owners"]},
+    {"type": "table", "headers": ["Task", "Status"], "rows": [["Review", "Open"]]}
+  ]
+}
+```
+
+Headings support levels 1–4. Paragraphs support bold, italic and left, center, right or justified alignment. Other block types include `numbered_list` with `items`, `page_break`, and `image` with a local `path` and optional `width_inches` from 0.5 to 7.5. Supported images are PNG, JPEG, BMP, GIF and TIFF.
+
 ## PDF, images and ZIP files
 
 - `render_pdf_page(file_path, pages="1,3-5", output_dir=...)` uses PDFium to write or replace `<stem>_page_<N>.png` in a writable directory. The default is the source folder. It returns paths, pixel dimensions and byte counts. DPI defaults to 150 and is clamped to 72–300. The default page limit is 10 and the maximum is 20.
@@ -227,6 +270,9 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `read_file` | Reads text, optionally selecting a line range and adding line numbers |
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
+| `read_docx` | Reads indexed Word paragraphs, tables and optional section text |
+| `edit_docx` | Previews or confirms an in-place Word edit or a separate copy |
+| `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 | `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
 | `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |
 | `download_file` | Previews or confirms an atomic download and returns SHA-256 |
