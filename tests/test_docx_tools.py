@@ -11,7 +11,7 @@ from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches
 from PIL import Image
@@ -40,6 +40,425 @@ class DocxToolsTests(unittest.TestCase):
         self.target = self.project / "copy.docx"
         self.enterContext(patch("security.get_allowed_dirs", return_value=[self.project]))
         self.enterContext(patch("config.get_read_only_dirs", return_value=[self.read_only]))
+
+    def assert_update_fields_enabled(self, path: Path) -> None:
+        with zipfile.ZipFile(path) as archive:
+            settings = parse_xml(archive.read("word/settings.xml"))
+        updates = settings.findall(qn("w:updateFields"))
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0].get(qn("w:val")), "true")
+
+    def assert_complex_field(self, paragraph, instruction: str, placeholder: str) -> None:
+        runs = paragraph.runs
+        self.assertEqual(len(runs), 5)
+        for position, kind in ((0, "begin"), (2, "separate"), (4, "end")):
+            marker = runs[position].element.find(qn("w:fldChar"))
+            self.assertIsNotNone(marker)
+            self.assertEqual(marker.get(qn("w:fldCharType")), kind)
+            if kind == "begin":
+                self.assertEqual(marker.get(qn("w:dirty")), "true")
+        code = runs[1].element.find(qn("w:instrText"))
+        self.assertEqual(code.get(qn("xml:space")), "preserve")
+        self.assertEqual(code.text, f" {instruction} ")
+        self.assertEqual(runs[3].element.find(qn("w:t")).text, placeholder)
+
+    def test_protected_elements_and_body_indices_inside_content_controls(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Ordinary")
+        wrapped = doc.add_paragraph("Citation")
+        control = OxmlElement("w:sdt")
+        wrapped._p.addprevious(control)
+        content = OxmlElement("w:sdtContent")
+        control.append(content)
+        content.append(wrapped._p)
+        doc.add_paragraph("Simple")._p.append(OxmlElement("w:fldSimple"))
+        mixed = doc.add_paragraph("Mixed")
+        mixed._p.append(OxmlElement("w:sdt"))
+        mixed.add_run()._r.append(OxmlElement("w:fldChar"))
+        mixed._p.append(OxmlElement("m:oMath"))
+        doc.add_paragraph("Formula")._p.append(OxmlElement("m:oMathPara"))
+        doc.save(str(self.source))
+
+        result = read_docx(str(self.source))
+        self.assertEqual(result["section_count"], 1)
+        self.assertEqual(result["paragraph_count"], 5)
+        self.assertEqual([p["protected_elements"] for p in result["paragraphs"]], [
+            [], ["sdt"], ["field"], ["sdt", "field", "equation"], ["equation"],
+        ])
+        self.assertEqual(result["paragraphs"][1]["text"], "Citation")
+        update = {"op": "update_paragraph", "index": 1, "text": "Revised"}
+        for index, kind in ((1, "sdt"), (2, "field"), (3, "equation"), (4, "equation")):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, rf"{index}.*{kind}"):
+                edit_docx(str(self.source), [{**update, "index": index}])
+        edit_docx(str(self.source), [{**update, "allow_overwrite_protected": True}], confirm=True)
+        self.assertEqual(read_docx(str(self.source))["paragraphs"][1]["text"], "Revised")
+
+    def test_protected_replacements_skip_original_indices_and_allow_explicit_override(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Old")
+        for tag in ("w:sdt", "w:fldSimple", "m:oMath"):
+            doc.add_paragraph("Old")._p.append(OxmlElement(tag))
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        replace = {"op": "replace_text", "old_text": "Old", "new_text": "New"}
+        operations = [
+            {"op": "insert_paragraph", "index": 0, "text": "Introduction"},
+            {"op": "format_paragraphs", "indices": [1, 2, 3], "bold": True},
+            replace,
+        ]
+        preview = edit_docx(str(self.source), operations)
+        self.assertEqual(preview["skipped_protected_paragraphs"], [1, 2, 3])
+        self.assertEqual(self.source.read_bytes(), original)
+        saved = edit_docx(str(self.source), operations, confirm=True)
+        self.assertEqual(saved["skipped_protected_paragraphs"], [1, 2, 3])
+        paragraphs = Document(str(self.source)).paragraphs
+        self.assertEqual([p.text for p in paragraphs], ["Introduction", "New", "Old", "Old", "Old"])
+        for paragraph, tag in zip(paragraphs[2:], ("w:sdt", "w:fldSimple", "m:oMath"), strict=True):
+            self.assertTrue(paragraph.runs[0].bold)
+            self.assertIsNotNone(paragraph._p.find(qn(tag)))
+
+        result = edit_docx(str(self.source), [{**replace, "allow_overwrite_protected": True}], confirm=True)
+        self.assertEqual(result["skipped_protected_paragraphs"], [])
+        self.assertEqual(result["changes_count"], 3)
+        self.assertEqual([p.text for p in Document(str(self.source)).paragraphs[2:]], ["New"] * 3)
+
+    def test_protected_override_replaces_cached_results_and_math_without_editing_field_code(self) -> None:
+        doc = Document()
+        paragraph = doc.add_paragraph()
+        control = OxmlElement("w:sdt")
+        content = OxmlElement("w:sdtContent")
+        control.append(content)
+        paragraph._p.append(control)
+        field = OxmlElement("w:fldSimple")
+        field.set(qn("w:instr"), " REF Old ")
+        paragraph._p.append(field)
+        equation = OxmlElement("m:oMath")
+        paragraph._p.append(equation)
+        for parent, prefix in ((content, "w"), (field, "w"), (equation, "m")):
+            run = OxmlElement(f"{prefix}:r")
+            node = OxmlElement(f"{prefix}:t")
+            node.text = "Old"
+            run.append(node)
+            parent.append(run)
+        doc.save(str(self.source))
+
+        result = edit_docx(str(self.source), [{
+            "op": "replace_text", "old_text": "Old", "new_text": "New", "allow_overwrite_protected": True,
+        }], confirm=True)
+        self.assertEqual(result["changes_count"], 3)
+        saved = Document(str(self.source)).paragraphs[0]._p
+        self.assertEqual([node.text for node in saved.xpath(".//w:t | .//m:t")], ["New"] * 3)
+        self.assertEqual(saved.find(qn("w:fldSimple")).get(qn("w:instr")), " REF Old ")
+
+    def test_insert_toc_preview_then_atomic_save_before_original_anchor(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Cover")
+        doc.add_heading("Introduction", level=1)
+        doc.add_heading("Detail", level=4)
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operations = [
+            {"op": "insert_paragraph", "index": 1, "text": "Preface"},
+            {"op": "insert_toc", "index": 1, "page_break_after": True},
+        ]
+        with patch.object(WordDocument, "save") as save:
+            preview = edit_docx(str(self.source), operations)
+            save.assert_not_called()
+        self.assertFalse(preview["confirmed"])
+        self.assertFalse(preview["applied"])
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(preview["changes"][1]["detected_headings_count"], 1)
+        self.assertIn("Update Field", preview["changes"][1]["note"])
+
+        with patch("os.replace", wraps=os.replace) as replace:
+            result = edit_docx(str(self.source), operations, confirm=True)
+        replace.assert_called_once()
+        temporary, destination = map(Path, replace.call_args.args)
+        self.assertEqual(destination, self.source)
+        self.assertEqual(temporary.parent, self.source.parent)
+        self.assertFalse(temporary.exists())
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["changes"], preview["changes"])
+        before, preface, title, field, page, chapter, detail = Document(str(self.source)).paragraphs
+        self.assertEqual([p.text for p in (before, preface, chapter, detail)], [
+            "Cover", "Preface", "Introduction", "Detail",
+        ])
+        self.assertEqual(title.text, "DAFTAR ISI")
+        self.assertEqual(title.style.name, "Normal")
+        self.assertTrue(title.runs[0].bold)
+        self.assertEqual(title.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assert_complex_field(
+            field, r'TOC \o "1-3" \h \z \u',
+            "Klik kanan lalu pilih 'Update Field' di Microsoft Word untuk memperbarui Daftar Isi.",
+        )
+        self.assertEqual(page._p.xpath("./w:r/w:br/@w:type"), ["page"])
+        self.assert_update_fields_enabled(self.source)
+
+    def test_toc_at_end_respects_range_outline_levels_and_reuses_update_flag(self) -> None:
+        doc = Document()
+        doc.add_heading("Chapter", level=1)
+        doc.add_heading("Section", level=2)
+        doc.add_heading("Appendix", level=9)
+        for paragraph, value in (
+            (doc.paragraphs[1], 1),  # Heading 2 with an explicit level counts once.
+            (doc.add_paragraph("Custom heading"), 2),  # Word stores level 3 as 2.
+            (doc.add_paragraph("Body"), 9),
+        ):
+            level = OxmlElement("w:outlineLvl")
+            level.set(qn("w:val"), str(value))
+            paragraph._p.get_or_add_pPr().append(level)
+        flag = OxmlElement("w:updateFields")
+        flag.set(qn("w:val"), "false")
+        doc.settings.element.append(flag)
+        doc.save(str(self.source))
+        operation = {
+            "op": "insert_toc", "index": "end", "title": None, "min_level": 2, "max_level": 3,
+            "hyperlinks": False, "hide_in_web": False, "placeholder_text": "Update <TOC> & pages",
+        }
+        summary = edit_docx(str(self.source), [operation], confirm=True)["changes"][0]
+        self.assertEqual(summary["detected_headings_count"], 2)
+        paragraphs = Document(str(self.source)).paragraphs
+        self.assertEqual(len(paragraphs), 6)
+        self.assert_complex_field(paragraphs[-1], r'TOC \o "2-3" \u', operation["placeholder_text"])
+        self.assert_update_fields_enabled(self.source)
+
+        edit_docx(str(self.source), [
+            {**operation, "title": "", "use_outline_levels": False},
+            {**operation, "title": "Contents", "title_align": "right", "title_style": "Title"},
+        ], confirm=True)
+        paragraphs = Document(str(self.source)).paragraphs
+        self.assertEqual(len(paragraphs), 9)
+        self.assert_complex_field(paragraphs[-3], r'TOC \o "2-3"', operation["placeholder_text"])
+        self.assertEqual(paragraphs[-2].style.name, "Title")
+        self.assertEqual(paragraphs[-2].alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assert_update_fields_enabled(self.source)
+
+    def test_toc_warns_without_headings_and_counts_subsequent_edits(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Ordinary text")
+        doc.save(str(self.source))
+        toc = {"op": "insert_toc", "index": 0}
+        for confirm in (False, True):
+            summary = edit_docx(str(self.source), [toc], str(self.target), confirm=confirm)["changes"][0]
+            self.assertEqual(summary["detected_headings_count"], 0)
+            self.assertIn("Heading", summary["warning"])
+            self.assertIn("Update Field", summary["note"])
+        preview = edit_docx(str(self.source), [
+            toc, {"op": "update_paragraph", "index": 0, "text": "Section", "style": "Heading 2"},
+        ])
+        self.assertEqual(preview["changes"][0]["detected_headings_count"], 1)
+        self.assertFalse(preview["changes"][0].get("warning"))
+
+    def test_caption_fields_chapter_number_and_explicit_run_formatting(self) -> None:
+        doc = Document()
+        doc.add_heading("Chapter", level=1)
+        doc.add_paragraph("Anchor")
+        doc.save(str(self.source))
+        operations = [
+            {"op": "insert_caption", "index": 1, "label": "Gambar", "text": "System overview"},
+            {
+                "op": "insert_caption", "index": "end", "label": "Tabel", "text": "Results & data",
+                "include_chapter_number": True, "chapter_separator": "-", "separator": ": ",
+                "align": "right", "font_name": "Times New Roman", "font_size_pt": 11,
+                "bold": True, "italic": False, "color_hex": "#1a2B3c", "keep_with_next": True,
+            },
+        ]
+        edit_docx(str(self.source), operations, confirm=True)
+        _, figure, anchor, table = Document(str(self.source)).paragraphs
+        self.assertEqual(anchor.text, "Anchor")
+        self.assertEqual(figure.style.name, "Caption")
+        self.assertEqual(figure.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertTrue(figure.text.startswith("Gambar "))
+        self.assertTrue(figure.text.endswith(". System overview"))
+        self.assertEqual(figure._p.xpath("./w:r/w:instrText/text()"), [r" SEQ Gambar \* ARABIC "])
+        self.assertEqual(table._p.xpath("./w:r/w:instrText/text()"), [
+            r" STYLEREF 1 \s ", r" SEQ Tabel \* ARABIC \s 1 ",
+        ])
+        self.assertEqual(table._p.xpath("./w:r/w:fldChar/@w:fldCharType"),
+                         ["begin", "separate", "end"] * 2)
+        self.assertEqual(table._p.xpath("./w:r/w:fldChar/@w:dirty"), ["true", "true"])
+        self.assertEqual(table.alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assertTrue(table.paragraph_format.keep_with_next)
+        self.assertTrue(table.text.startswith("Tabel "))
+        self.assertIn("-", table.text)
+        self.assertTrue(table.text.endswith(": Results & data"))
+        for run in table.runs:
+            if not run.text:
+                continue
+            self.assert_explicit_font(run, "Times New Roman")
+            self.assertEqual(run.font.size.pt, 11)
+            self.assertTrue(run.bold)
+            self.assertIs(run.italic, False)
+            self.assertEqual(str(run.font.color.rgb), "1A2B3C")
+        self.assert_update_fields_enabled(self.source)
+
+    def test_caption_custom_style_and_fallback_without_caption_style(self) -> None:
+        doc = Document()
+        doc.styles["Caption"].delete()
+        doc.save(str(self.source))
+        caption = {
+            "op": "insert_caption", "index": "end", "label": "Gambar", "text": "Example",
+        }
+        edit_docx(str(self.source), [
+            caption, {**caption, "style": "Quote", "include_chapter_number": True, "chapter_heading_level": 3},
+        ], confirm=True)
+        plain, custom = Document(str(self.source)).paragraphs
+        self.assertEqual(plain.style.name, "Normal")
+        self.assertFalse(plain.paragraph_format.keep_with_next)
+        self.assertEqual(custom.style.name, "Quote")
+        self.assertEqual(custom._p.xpath("./w:r/w:instrText/text()"), [
+            r" STYLEREF 3 \s ", r" SEQ Gambar \* ARABIC \s 3 ",
+        ])
+        self.assert_update_fields_enabled(self.source)
+
+    def test_lof_lot_uses_exact_labels_and_final_batch_counts(self) -> None:
+        doc = Document()
+        doc.add_paragraph("First chapter")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        figure = {"op": "insert_lof_lot", "index": 0, "title": "DAFTAR GAMBAR", "label": "Gambar"}
+        table = {**figure, "title": "DAFTAR TABEL", "label": "Tabel", "page_break_after": True}
+        operations = [
+            figure, table,
+            {"op": "insert_caption", "index": "end", "label": "Gambar", "text": "First"},
+            {"op": "insert_caption", "index": "end", "label": "Gambar", "text": "Second"},
+            {"op": "insert_caption", "index": "end", "label": "Tabel", "text": "Results",
+             "include_chapter_number": True},
+        ]
+        preview = edit_docx(str(self.source), operations, str(self.target))
+        self.assertFalse(self.target.exists())
+        result = edit_docx(str(self.source), operations, str(self.target), confirm=True)
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(preview["changes"], result["changes"])
+        self.assertEqual([item["detected_captions_count"] for item in result["changes"][:2]], [2, 1])
+        self.assertFalse(any(item.get("warning") for item in result["changes"][:2]))
+        paragraphs = Document(str(self.target)).paragraphs
+        self.assertEqual(paragraphs[5].text, "First chapter")
+        for i, label in ((0, "Gambar"), (2, "Tabel")):
+            title = paragraphs[i]
+            self.assertEqual(title.text, "DAFTAR " + label.upper())
+            self.assertTrue(title.runs[0].bold)
+            self.assertEqual(title.style.name, "Normal")
+            self.assert_complex_field(
+                paragraphs[i + 1], rf'TOC \h \z \c "{label}"',
+                "Klik kanan lalu pilih 'Update Field' di Microsoft Word untuk memperbarui daftar ini.",
+            )
+        self.assertEqual(paragraphs[4]._p.xpath("./w:r/w:br/@w:type"), ["page"])
+        self.assert_update_fields_enabled(self.target)
+
+    def test_lof_lot_reads_existing_complex_and_simple_fields_and_warns_for_missing_labels(self) -> None:
+        doc = Document()
+        # Word can split the instruction across runs and store captions inside a table.
+        caption = doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+        begin = OxmlElement("w:fldChar")
+        begin.set(qn("w:fldCharType"), "begin")
+        caption.add_run().element.append(begin)
+        for part in (" SEQ Gam", r"bar \* ARABIC "):
+            node = OxmlElement("w:instrText")
+            node.text = part
+            caption.add_run().element.append(node)
+        separate = OxmlElement("w:fldChar")
+        separate.set(qn("w:fldCharType"), "separate")
+        caption.add_run().element.append(separate)
+        caption.add_run("1")
+        end = OxmlElement("w:fldChar")
+        end.set(qn("w:fldCharType"), "end")
+        caption.add_run().element.append(end)
+        for label in ("Gambar", "Gambar2"):
+            field = OxmlElement("w:fldSimple")
+            field.set(qn("w:instr"), rf' SEQ "{label}" \* ARABIC ')
+            doc.add_paragraph()._p.append(field)
+        doc.add_paragraph(r"SEQ Gambar \* ARABIC")  # Plain text is not a Word field.
+        doc.save(str(self.source))
+        operation = {
+            "op": "insert_lof_lot", "index": "end", "label": "Gambar",
+            "hyperlinks": False, "hide_in_web": False, "placeholder_text": "Update list",
+        }
+        operations = [operation, {**operation, "label": "Tabel"}]
+        for confirm in (False, True):
+            result = edit_docx(str(self.source), operations, confirm=confirm)
+            figure, table = result["changes"]
+            self.assertEqual(figure["detected_captions_count"], 2)
+            self.assertEqual(table["detected_captions_count"], 0)
+            self.assertIn("SEQ", table["warning"])
+            self.assertIn("insert_caption", table["warning"])
+        paragraphs = Document(str(self.source)).paragraphs
+        self.assertEqual(len(paragraphs), 5)
+        self.assert_complex_field(paragraphs[-2], r'TOC \c "Gambar"', "Update list")
+        self.assert_complex_field(paragraphs[-1], r'TOC \c "Tabel"', "Update list")
+        self.assert_update_fields_enabled(self.source)
+
+    def test_multiword_sequence_counts_split_codes_and_shared_headers_only_once(self) -> None:
+        doc = Document()
+        header = doc.sections[0].header.paragraphs[0]
+        simple = OxmlElement("w:fldSimple")
+        simple.set(qn("w:instr"), r' SEQ "Gambar Uji" \* ARABIC ')
+        header._p.append(simple)
+        doc.add_section()
+        existing = doc.add_paragraph()
+        for part in (' SEQ "Gambar ', r'Uji" \* ARABIC '):
+            instruction = OxmlElement("w:instrText")
+            instruction.text = part
+            existing.add_run().element.append(instruction)
+        doc.save(str(self.source))
+
+        operations = [
+            {"op": "insert_lof_lot", "index": 0, "label": "Gambar Uji"},
+            {"op": "insert_caption", "index": "end", "label": "Gambar Uji", "text": "Hasil"},
+            {"op": "insert_caption", "index": "end", "label": "Gambar", "text": "Lain"},
+        ]
+        result = edit_docx(str(self.source), operations, confirm=True)
+        self.assertEqual(result["changes"][0]["detected_captions_count"], 3)
+        updated = Document(str(self.source))
+        self.assertEqual(updated.paragraphs[-2]._p.xpath("./w:r/w:instrText/text()"), [
+            r' SEQ "Gambar Uji" \* ARABIC ',
+        ])
+
+    def test_complex_field_without_cached_text_or_dirty_flag(self) -> None:
+        paragraph = Document().add_paragraph()
+        docx_tools._append_complex_field(paragraph, ' TOC ', dirty=False)
+        self.assertEqual(len(paragraph.runs), 4)
+        self.assertEqual(paragraph._p.xpath("./w:r/w:fldChar/@w:fldCharType"), [
+            "begin", "separate", "end",
+        ])
+        self.assertEqual(paragraph._p.xpath("./w:r/w:fldChar/@w:dirty"), [])
+        self.assertEqual(paragraph._p.xpath("./w:r/w:t"), [])
+
+    def test_field_operations_reject_unsafe_labels_and_bad_parameters_before_editing(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Keep")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        toc = {"op": "insert_toc", "index": 0}
+        caption = {"op": "insert_caption", "index": 0, "label": "Gambar", "text": "Example"}
+        figures = {"op": "insert_lof_lot", "index": 0, "label": "Gambar"}
+        invalid = [
+            {**toc, "min_level": 0}, {**toc, "max_level": 10}, {**toc, "min_level": 4},
+            {**toc, "min_level": 3, "max_level": 2}, {**toc, "title_align": "justify"},
+            {**toc, "title_style": "Missing"}, {**figures, "title_style": "Missing"},
+            {**caption, "style": "Missing"}, {**caption, "style": "Default Paragraph Font"},
+            {**caption, "font_size_pt": 5.9}, {**caption, "font_size_pt": 72.1},
+            {**caption, "color_hex": "ZZZZZZ"}, {**caption, "align": "justify"},
+            {**caption, "include_chapter_number": True, "chapter_heading_level": 0},
+            {**caption, "include_chapter_number": True, "chapter_heading_level": 10},
+            {**caption, "chapter_separator": "...."}, {**caption, "chapter_separator": "\\"},
+        ]
+        for op in (caption, figures):
+            for label in ("", "  ", "X" * 41, "A/B", "A\nB", 'A"B', r"Gambar \r 1", "{SEQ}"):
+                invalid.append({**op, "label": label})
+        for op in (toc, caption, figures):
+            for index in (-1, 1, True, "start"):
+                invalid.append({**op, "index": index})
+        first = {"op": "update_paragraph", "index": 0, "text": "Changed"}
+        with patch.object(docx_tools, "_update_paragraph") as update:
+            for operation in invalid:
+                with self.subTest(operation=operation), self.assertRaises(ValueError):
+                    edit_docx(str(self.source), [first, operation], confirm=True)
+            update.assert_not_called()
+        for operation in (toc, caption, figures):
+            with self.subTest(op=operation["op"]), self.assertRaises(ValueError):
+                edit_docx(str(self.source), [{"op": "delete_paragraph", "index": 0}, operation])
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_create_full_document_and_overwrite(self) -> None:
         image = self.read_only / "chart.png"
@@ -113,6 +532,93 @@ class DocxToolsTests(unittest.TestCase):
             create_docx(str(self.source), [])
         self.assertFalse(self.source.exists())
 
+    def assert_image_dimensions(self, paragraph, width_cm: float, height_cm: float) -> None:
+        for path in (".//wp:inline/wp:extent", ".//pic:spPr/a:xfrm/a:ext"):
+            extents = paragraph._p.xpath(path)
+            self.assertEqual(len(extents), 1)
+            self.assertEqual(int(extents[0].get("cx")), Cm(width_cm))
+            self.assertEqual(int(extents[0].get("cy")), Cm(height_cm))
+
+    def test_insert_image_preview_and_resize_by_original_paragraph_index(self) -> None:
+        image = self.read_only / "chart.png"
+        Image.new("RGB", (72, 36), "blue").save(image)
+        doc = Document()
+        doc.add_paragraph("Title")
+        doc.add_picture(str(image), width=Cm(4))
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operations = [
+            {"op": "insert_image", "index": 1, "image_path": str(image), "width_cm": 8},
+            {"op": "format_images", "indices": [1], "width_cm": 6, "align": "right", "keep_with_next": False},
+            {"op": "insert_image", "index": "end", "image_path": str(image), "align": "left"},
+        ]
+        preview = edit_docx(str(self.source), operations, output_path=str(self.target))
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.source.read_bytes(), original)
+        result = edit_docx(str(self.source), operations, output_path=str(self.target), confirm=True)
+        self.assertEqual(result["changes"], preview["changes"])
+        title, inserted, resized, natural = Document(str(self.target)).paragraphs
+        self.assertEqual(title.text, "Title")
+        self.assert_image_dimensions(inserted, 8, 4)
+        self.assertEqual(inserted.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertTrue(inserted.paragraph_format.keep_with_next)
+        self.assert_image_dimensions(resized, 6, 3)
+        self.assertEqual(resized.alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assertFalse(resized.paragraph_format.keep_with_next)
+        self.assertEqual(natural.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+        self.assert_image_dimensions(natural, 2.54, 1.27)
+
+    def test_format_images_max_width_only_shrinks_large_pictures(self) -> None:
+        image = self.project / "chart.jpg"
+        Image.new("RGB", (40, 80)).save(image)
+        doc = Document()
+        doc.add_paragraph("Title")
+        doc.add_picture(str(image), width=Cm(8))
+        doc.add_picture(str(image), width=Cm(2))
+        doc.save(str(self.source))
+        edit_docx(str(self.source), [
+            {"op": "format_images", "max_width_cm": 5, "align": "left", "keep_with_next": True},
+        ], confirm=True)
+        title, large, small = Document(str(self.source)).paragraphs
+        self.assertIsNone(title.alignment)
+        self.assertIsNone(title.paragraph_format.keep_with_next)
+        self.assert_image_dimensions(large, 5, 10)
+        self.assert_image_dimensions(small, 2, 4)
+        for paragraph in (large, small):
+            self.assertEqual(paragraph.alignment, WD_ALIGN_PARAGRAPH.LEFT)
+            self.assertTrue(paragraph.paragraph_format.keep_with_next)
+
+    def test_image_edits_reject_unsafe_paths_and_invalid_parameters(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Original")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        image = self.project / "chart.png"
+        Image.new("RGB", (80, 40)).save(image)
+        insert = {"op": "insert_image", "index": "end", "image_path": str(image)}
+        for path in (self.root / "outside.png", self.project / ".git" / "chart.png", self.project / "secret.png"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(image.read_bytes())
+            with self.subTest(path=path), self.assertRaises(PermissionError):
+                edit_docx(str(self.source), [{**insert, "image_path": str(path)}])
+        unsupported = image.with_suffix(".svg")
+        unsupported.write_bytes(image.read_bytes())
+        corrupt = self.project / "broken.png"
+        corrupt.write_bytes(b"invalid")
+        resize = {"op": "format_images", "width_cm": 5}
+        for operation in (
+            {**insert, "image_path": str(unsupported)}, {**insert, "image_path": str(corrupt)},
+            {**insert, "index": 1}, {**insert, "align": "justify"},
+            {**insert, "width_cm": 0.9}, {**insert, "width_cm": 18.1},
+            {**resize, "indices": []}, {**resize, "indices": [-1]}, {**resize, "indices": [1]},
+            {**resize, "width_cm": 0.9}, {**resize, "width_cm": 18.1},
+            {**resize, "max_width_cm": 4}, {**resize, "align": "justify"},
+            {"op": "format_images", "max_width_cm": 0.9}, {"op": "format_images", "max_width_cm": 18.1},
+        ):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                edit_docx(str(self.source), [insert, operation], confirm=True)
+        self.assertEqual(self.source.read_bytes(), original)
+
     def test_read_preserves_indices_tables_and_optional_section_text(self) -> None:
         doc = Document()
         doc.add_heading("Heading", level=1)
@@ -136,6 +642,7 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual(result["table_count"], 1)
         self.assertEqual(result["paragraphs"][0], {
             "index": 0, "style": "Heading 1", "text": "Heading", "align": None,
+            "protected_elements": [],
         })
         self.assertEqual(result["paragraphs"][-1]["index"], 2)
         self.assertEqual(result["paragraphs"][-1]["text"], "Text")
@@ -235,6 +742,7 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual([p["index"] for p in outline["paragraphs"]], [0, 1, 3, 5])
         self.assertEqual(outline["paragraphs"][-1], {
             "index": 5, "style": "Normal", "align": "right", "text": "Method",
+            "protected_elements": [],
         })
         self.assertEqual(outline["returned_paragraph_range"], [0, 5])
         self.assertEqual(outline["tables"], [
@@ -1216,6 +1724,162 @@ class DocxToolsTests(unittest.TestCase):
                 edit_docx(str(self.source), [{"op": "delete_paragraph", "index": 0}], confirm=True)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(set(self.project.iterdir()), {self.source, self.read_only})
+
+    def test_academic_page_break_and_keep_on_paragraph_and_style(self) -> None:
+        doc = Document()
+        doc.add_heading("Chapter", level=1)
+        doc.save(str(self.source))
+        for enabled in (True, False):
+            flags = {"page_break_before": enabled, "keep_with_next": enabled}
+            edit_docx(str(self.source), [
+                {"op": "update_style", "style_name": "Heading 1", **flags},
+                {"op": "format_paragraphs", "indices": [0], **flags},
+            ], confirm=True)
+            saved = Document(str(self.source))
+            for target in (saved.styles["Heading 1"], saved.paragraphs[0]):
+                self.assertIs(target.paragraph_format.page_break_before, enabled)
+                self.assertIs(target.paragraph_format.keep_with_next, enabled)
+
+    def assert_page_field(self, story, alignment) -> None:
+        self.assertFalse(story.is_linked_to_previous)
+        codes = story._element.xpath(".//w:instrText")
+        self.assertEqual([code.text for code in codes], [" PAGE "])
+        paragraph = next(p for p in story.paragraphs if p._p.xpath(".//w:instrText"))
+        self.assertEqual(paragraph.alignment, alignment)
+        self.assertEqual(paragraph._p.xpath(".//w:fldChar/@w:fldCharType"),
+                         ["begin", "separate", "end"])
+
+    def test_academic_sections_and_page_numbers_preview_then_save(self) -> None:
+        doc = Document()
+        for title in ("Cover", "Preface", "Chapter"):
+            doc.add_paragraph(title)
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operations = [
+            {"op": "set_page_setup", "paper_size": "A4", "margin_left_cm": 4},
+            {"op": "insert_section_break", "index": 1},
+            {"op": "insert_section_break", "index": 2, "break_type": "next_page"},
+            {"op": "set_page_numbers", "number_format": "none"},
+            {"op": "set_page_numbers", "section_index": 1, "number_format": "lower_roman",
+             "start_at": 1},
+            {"op": "set_page_numbers", "section_index": 2, "start_at": 1,
+             "position": "top_right", "different_first_page": True,
+             "first_page_position": "bottom_center", "font_name": "Times New Roman",
+             "font_size_pt": 12},
+        ]
+        with patch.object(WordDocument, "save") as save:
+            preview = edit_docx(str(self.source), operations, confirm=False)
+            save.assert_not_called()
+        self.assertFalse(preview["applied"])
+        self.assertEqual(self.source.read_bytes(), original)
+        edit_docx(str(self.source), operations, confirm=True)
+        saved = Document(str(self.source))
+        self.assertEqual(read_docx(str(self.source))["section_count"], 3)
+        self.assertEqual([p.text for p in saved.paragraphs], ["Cover", "", "Preface", "", "Chapter"])
+        for index in (1, 3):
+            self.assertEqual(saved.paragraphs[index]._p.xpath("./w:pPr/w:sectPr/w:type/@w:val"),
+                             ["nextPage"])
+        for section in saved.sections:
+            self.assertAlmostEqual(section.page_width.cm, 21, delta=0.01)
+            self.assertAlmostEqual(section.page_height.cm, 29.7, delta=0.01)
+            self.assertAlmostEqual(section.left_margin.cm, 4, delta=0.01)
+        cover, preface, chapter = saved.sections
+        for story in (cover.header, cover.footer):
+            self.assertFalse(story._element.xpath(".//w:instrText"))
+        for section, fmt in ((preface, "lowerRoman"), (chapter, "decimal")):
+            self.assertEqual(section._sectPr.xpath("./w:pgNumType/@w:fmt"), [fmt])
+            self.assertEqual(section._sectPr.xpath("./w:pgNumType/@w:start"), ["1"])
+            self.assertFalse(section.header.is_linked_to_previous)
+            self.assertFalse(section.footer.is_linked_to_previous)
+        self.assert_page_field(preface.footer, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertTrue(chapter.different_first_page_header_footer)
+        self.assertFalse(chapter.first_page_header.is_linked_to_previous)
+        self.assert_page_field(chapter.header, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assert_page_field(chapter.first_page_footer, WD_ALIGN_PARAGRAPH.CENTER)
+        for story in (chapter.header, chapter.first_page_footer):
+            run = next(run for p in story.paragraphs for run in p.runs
+                       if run.element.find(qn("w:instrText")) is not None)
+            self.assert_explicit_font(run, "Times New Roman")
+            self.assertEqual(run.font.size.pt, 12)
+
+    def test_academic_section_break_types_at_end(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Body")
+        doc.save(str(self.source))
+        breaks = {"continuous": "continuous", "odd_page": "oddPage", "even_page": "evenPage"}
+        edit_docx(str(self.source), [
+            {"op": "insert_section_break", "index": "end", "break_type": kind}
+            for kind in breaks
+        ], confirm=True)
+        saved = Document(str(self.source))
+        self.assertEqual(len(saved.sections), 4)
+        # Each section's properties describe how that section starts, including
+        # the final section whose properties are stored directly under w:body.
+        self.assertEqual([s._sectPr.xpath("./w:type/@w:val")[0] for s in list(saved.sections)[1:]],
+                         list(breaks.values()))
+
+    def test_academic_repeat_continue_and_remove_page_numbers_preserves_footer(self) -> None:
+        doc = Document()
+        doc.sections[0].footer.paragraphs[0].text = "Department"
+        doc.add_section()
+        doc.save(str(self.source))
+        numbers = {"op": "set_page_numbers", "section_index": "all", "position": "bottom_left"}
+        edit_docx(str(self.source), [{**numbers, "start_at": 7}], confirm=True)
+        continued = {**numbers, "number_format": "upper_roman", "start_at": None}
+        edit_docx(str(self.source), [continued, continued], confirm=True)
+        for section in Document(str(self.source)).sections:
+            self.assertEqual(section._sectPr.xpath("./w:pgNumType/@w:fmt"), ["upperRoman"])
+            self.assertFalse(section._sectPr.xpath("./w:pgNumType/@w:start"))
+            self.assert_page_field(section.footer, WD_ALIGN_PARAGRAPH.LEFT)
+        for option in ({"position": "none"}, {"number_format": "none"}):
+            edit_docx(str(self.source), [{"op": "set_page_numbers", **option}], confirm=True)
+            first, second = Document(str(self.source)).sections
+            self.assertFalse(first.footer._element.xpath(".//w:instrText"))
+            self.assertIn("Department", first.footer._element.xpath(".//w:t/text()"))
+            self.assert_page_field(second.footer, WD_ALIGN_PARAGRAPH.LEFT)
+            edit_docx(str(self.source), [numbers], confirm=True)
+
+    def test_academic_clear_page_only_in_middle_of_linked_sections(self) -> None:
+        doc = Document()
+        footer = doc.sections[0].footer.paragraphs[0]
+        footer.add_run("Report ")
+        docx_tools._append_complex_field(footer, " PAGE ", "3")
+        footer.add_run(" / ")
+        docx_tools._append_complex_field(footer, " NUMPAGES ", "12")
+        doc.add_section()
+        doc.add_section()
+        doc.save(str(self.source))
+        edit_docx(str(self.source), [
+            {"op": "set_page_numbers", "section_index": 1, "position": "none"},
+        ], confirm=True)
+        saved = Document(str(self.source))
+        for index, section in enumerate(saved.sections):
+            paragraph = section.footer.paragraphs[0]
+            codes = paragraph._p.xpath(".//w:instrText/text()")
+            self.assertEqual(codes, [" NUMPAGES "] if index == 1 else [" PAGE ", " NUMPAGES "])
+            self.assertEqual(paragraph.text, "Report  / 12" if index == 1 else "Report 3 / 12")
+
+    def test_academic_invalid_section_and_numbering_before_edits(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Body")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        invalid = [
+            {"op": "insert_section_break", "index": 9},
+            {"op": "insert_section_break", "index": 0, "break_type": "page"},
+            *({"op": "set_page_numbers", **options} for options in (
+                {"section_index": 1}, {"section_index": -1}, {"start_at": 0},
+                {"number_format": "roman"}, {"position": "center"},
+                {"first_page_position": "left"}, {"font_size_pt": 5}, {"font_size_pt": 25},
+            )),
+        ]
+        update = {"op": "update_paragraph", "index": 0, "text": "Changed"}
+        with patch.object(docx_tools, "_update_paragraph") as mutate:
+            for operation in invalid:
+                with self.subTest(operation=operation), self.assertRaises(ValueError):
+                    edit_docx(str(self.source), [update, operation], confirm=True)
+            mutate.assert_not_called()
+        self.assertEqual(self.source.read_bytes(), original)
 
 
 if __name__ == "__main__":

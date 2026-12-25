@@ -36,7 +36,7 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `tools/whisper_worker.py` | Isolated `faster-whisper` subprocess worker with progress streaming |
 | `tools/__init__.py` | Registers tool groups |
 | `ui.py`, `ui.html` | Local web UI |
-| `pyproject.toml`, `uv.lock`, `requirements.txt` | Project metadata, locked dependencies, and pip requirements |
+| `pyproject.toml`, `uv.lock`, `requirements*.txt` | Project metadata, locked dependencies, and pip installation profiles |
 | `.env.example` | Local configuration template |
 | `launcher.js` | Forwards process output and signals for PM2 |
 | `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
@@ -64,9 +64,21 @@ Copy-Item .env.example .env
 npm install --global pm2
 ```
 
-The project uses `uv` to create and run its virtual environment. Install the selected PyTorch build and project dependencies as described in [OCR for scanned PDFs](#ocr-for-scanned-pdfs). This keeps dependencies inside `.venv`; do not install them into the global Python environment.
+### Installation profiles
 
-The project sets `package = false`, so `uv` manages the environment while the application runs from source. When installing through `requirements.txt`, use `uv run --no-sync` so `uv` does not replace the selected PyTorch build. The locked `uv sync` workflow is also available when using the default PyTorch package source.
+Activate the environment with `.venv\Scripts\Activate.ps1`. For a specific CPU or CUDA build, [install PyTorch first](#ocr-for-scanned-pdfs). Run one command below and set the two flags in `.env`. Restart the server and refresh the MCP client's tool list after a change.
+
+| Profile | Install in the activated environment | `ENABLE_WORD_TOOLS` | `ENABLE_LATEX_TOOLS` |
+| --- | --- | --- | --- |
+| Word-only | `pip install -r requirements-word.txt` | `true` | `false` |
+| LaTeX-only | `pip install -r requirements-base.txt` | `false` | `true` |
+| Full (default) | `pip install -r requirements.txt` | `true` | `true` |
+
+Every profile includes filesystem, PDF/OCR, image, archive, web, Git, Node, system and job tools. For base tools alone, install `requirements-base.txt` and set both flags to `false`. Disabled groups are omitted from the MCP schema. Missing or blank flags default to `true`. Values accept `1/0`, `true/false`, `yes/no` and `on/off` in any letter case. An invalid value stops startup and identifies the setting.
+
+Word requires `python-docx`. The [LaTeX tools](#compile-latex-documents) use separately installed executables. `transcribe_audio` is registered in every profile and loads `faster-whisper` in its worker when needed. Install the Full profile for transcription.
+
+Use `uv run --no-sync` to keep the selected pip profile and PyTorch build. The locked `uv sync` workflow installs the full dependency set.
 
 Install Node.js/npm and `cloudflared` before deploying with PM2. Cloudflare's [Windows installation instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) cover `cloudflared`.
 
@@ -167,6 +179,84 @@ Paragraph operations use the original indices throughout a call. `insert_paragra
 
 `replace_text` matches literal text within a paragraph, including across styled runs. The replacement inherits the first matching run's formatting. Matching defaults to case-sensitive, all occurrences and tables included. Set `case_sensitive=false`, `replace_all=false`, `include_tables=false` or `include_headers_footers=true` to adjust scope.
 
+`read_docx` reports `section_count` and each paragraph's `protected_elements`. The list is empty for ordinary text. It can contain `sdt` for a content control such as a citation, `field` for a Word field and `equation` for Office Math. Body paragraphs inside block content controls have their own indices. `update_paragraph` rejects protected paragraphs. `replace_text` skips them and returns their original body indices in `skipped_protected_paragraphs` in preview and on save. Set `allow_overwrite_protected=true` on an individual text operation to override this protection. A full paragraph update can remove embedded structures. Use `format_paragraphs` for formatting alone.
+
+### Sections and page numbers
+
+This preview creates a cover, preliminary pages and a main chapter. The source needs at least six body paragraphs.
+
+```json
+{
+  "file_path": "thesis.docx",
+  "operations": [
+    {"op": "insert_section_break", "index": 1},
+    {"op": "insert_section_break", "index": 5, "break_type": "next_page"},
+    {"op": "set_page_numbers", "section_index": 0, "number_format": "none"},
+    {"op": "set_page_numbers", "section_index": 1, "number_format": "lower_roman", "start_at": 1},
+    {
+      "op": "set_page_numbers", "section_index": 2, "number_format": "decimal", "start_at": 1,
+      "different_first_page": true, "first_page_position": "bottom_center",
+      "position": "top_right", "font_name": "Times New Roman", "font_size_pt": 12
+    }
+  ]
+}
+```
+
+- `insert_section_break` copies the active page size and margins before the original paragraph or at `"end"`. Choose `next_page` (default), `continuous`, `odd_page` or `even_page`.
+- `set_page_numbers` uses the current zero-based `section_index` (default 0) or `"all"`. Choose `decimal` (default), `lower_roman` or `upper_roman`. Omit `start_at` to continue numbering or supply a positive integer to restart. Set `number_format` or `position` to `"none"` to remove page numbers.
+- Combine `top_` or `bottom_` with `left`, `center` or `right` for the PAGE field. The default is `bottom_center`. With `different_first_page=true`, set `first_page_position` to a separate position or `"none"` to hide the first number. The default `unlink_from_previous=true` gives the section independent headers and footers. Optional `font_size_pt` accepts 6–24.
+
+### Inline images
+
+Use these operations with `edit_docx` to shrink existing pictures and add a captioned figure before the same original paragraph.
+
+```json
+[
+  {"op": "format_images", "indices": "all", "max_width_cm": 14, "align": "center"},
+  {"op": "insert_image", "index": 5, "image_path": "diagram.png", "width_cm": 12},
+  {"op": "insert_caption", "index": 5, "label": "Gambar", "text": "Arsitektur Sistem"}
+]
+```
+
+`insert_image` accepts an original paragraph index or `"end"` and a readable PNG, JPEG, BMP, GIF or TIFF in an allowed directory. It defaults to natural size, centered alignment and `keep_with_next=true`. Both image operations accept `align` (left, center or right), `keep_with_next` and proportional `width_cm` (1–18). For `format_images`, choose either a fixed width or a shrink-only `max_width_cm` in the same range. Supply original paragraph `indices` or use `"all"` (default) to include inline pictures already inserted in the batch and pictures in body tables.
+
+### Automatic contents, captions and lists
+
+`edit_docx` inserts native Word fields. Start with `read_docx(outline_only=true)` to locate the chapter headings and use a regular paragraph read to identify caption anchors. Each `index` refers to an original zero-based body paragraph. Use `"end"` to append. Blocks sharing an anchor appear in request order.
+
+For example, this preview places the lists before paragraph 0, a figure caption before paragraph 5 and a table caption before paragraph 10. Replace those indices with the anchors in your document.
+
+```json
+{
+  "file_path": "thesis.docx",
+  "output_path": "thesis-with-lists.docx",
+  "confirm": false,
+  "operations": [
+    {"op": "insert_toc", "index": 0, "min_level": 1, "max_level": 3, "page_break_after": true},
+    {"op": "insert_lof_lot", "index": 0, "label": "Gambar", "title": "DAFTAR GAMBAR", "page_break_after": true},
+    {"op": "insert_lof_lot", "index": 0, "label": "Tabel", "title": "DAFTAR TABEL", "page_break_after": true},
+    {
+      "op": "insert_caption", "index": 5, "label": "Gambar", "text": "Arsitektur Sistem",
+      "font_name": "Times New Roman", "font_size_pt": 11, "align": "center"
+    },
+    {
+      "op": "insert_caption", "index": 10, "label": "Tabel", "text": "Hasil Pengujian",
+      "include_chapter_number": true, "chapter_heading_level": 1, "chapter_separator": ".",
+      "keep_with_next": true
+    }
+  ]
+}
+```
+
+- **`insert_toc`** selects `Heading 1` through `Heading 3` by default. Both levels must be 1–9 and `max_level` must be at least `min_level`. Set `use_outline_levels=false` to omit the outline-level switch. The default title is **DAFTAR ISI**.
+- **`insert_caption`** adds a numbered `SEQ` field between `label` and the caption `text`. Each label has its own sequence. Labels accept up to 40 letters, digits, spaces or hyphens and must contain a letter or digit. The default `separator` is `". "`. Set `include_chapter_number=true` to prefix the chapter number with `STYLEREF` and restart the sequence at each numbered heading of `chapter_heading_level` (1–9, default 1). Use a numbered heading style at that level in Word. The default `chapter_separator` is `"."` and accepts one to three dots, hyphens or colons.
+- **Caption appearance.** Captions use the `Caption` paragraph style when available, otherwise `Normal`. Override `style`, `align` (left, center or right, default center), `font_name`, `font_size_pt` (6–72), `bold`, `italic` or `color_hex` (six RGB digits with optional `#`). Set `keep_with_next=true` to keep a caption with the following table. To create both before the same paragraph, place `insert_caption` before `insert_table` in the batch.
+- **`insert_lof_lot`** creates a list of figures or tables using a `TOC` field filtered by the caption's `label`. Use the same label for both operations. The list has no title by default. Plain text that looks like a caption does not create a list entry.
+
+Both list operations support `title` (null or empty to omit), `title_align` (left, center, right or null to inherit), `title_style`, `page_break_after` (default false), and `placeholder_text`. The default title is centered and bold in `Normal`, keeping it out of the main contents. A custom title style must be an existing paragraph style. Set `hyperlinks=false` or `hide_in_web=false` to disable links or display page numbers in Web layout.
+
+**Review and update.** Check `detected_headings_count` or `detected_captions_count` in each list's `changes` entry. The counts reflect the final batch, including captions inserted later. A zero count includes a warning. Repeat with `confirm=true` to save. The file requests field updates on open. In Microsoft Word, approve the update so Word calculates numbering and page references from the layout. If placeholders remain, select the document with **Ctrl+A**, press **F9** and choose **Update entire table** when prompted. Repeating a confirmed insertion adds another field block.
+
 ### Academic tables
 
 Use `read_docx` to identify body tables and paragraph anchors. Paragraph indices stay tied to the original document. **Table and row indices follow the current document order after each operation.** Deleting row 1 moves the following row to index 1. Inserting a table before the first table makes the new table index 0. The server checks the projected layout of the entire batch before applying any edits in memory.
@@ -254,6 +344,7 @@ Both paragraph and style formatting accept these optional properties. Omitted or
 | `align` | `left`, `center`, `right`, `justify` |
 | `line_spacing` | 0.5–4 times the single-line height |
 | `space_before_pt`, `space_after_pt` | 0–144 pt |
+| `page_break_before`, `keep_with_next` | Use `true` or `false` on `format_paragraphs` and `update_style` to start a paragraph on a new page or keep it with the next paragraph. Omit either flag to preserve its current setting. |
 | `first_line_indent_cm`, `left_indent_cm` | −5 to 10 cm for the first line, 0–10 cm for the left indent. A negative first-line value creates a hanging indent. |
 
 Each formatting preview groups the selected properties and target count in one `changes` entry. Paragraph previews sample up to 20 matching indices. `changes_count` counts targeted paragraphs, style definitions and sections across operations. Review the preview and repeat with `confirm=true` to save.
@@ -334,7 +425,7 @@ Heavy operations can run asynchronously through the internal job manager stored 
 
 YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
 
-Choose the PyTorch build before installing `requirements.txt`. The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
+Choose the PyTorch build before installing your profile. The commands below show Full. Substitute the requirements file from [Installation profiles](#installation-profiles) for a smaller install. The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
@@ -379,7 +470,7 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
 | `read_docx` | Maps headings, pages through indexed paragraphs and reads selected Word tables |
-| `edit_docx` | Previews or confirms edits to Word text, tables, styles and page layout |
+| `edit_docx` | Previews or confirms Word edits, including automatic contents, captions and lists of figures or tables |
 | `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 | `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
 | `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |

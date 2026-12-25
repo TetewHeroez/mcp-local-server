@@ -2,7 +2,9 @@ import re
 import zipfile
 import zlib
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator
+from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -13,11 +15,13 @@ from docx.document import Document as WordDocument
 from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
 from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
-from docx.oxml import OxmlElement
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.section import Section
+from docx.shape import InlineShape
 from docx.shared import Cm, Inches, Pt, RGBColor
 from docx.styles.style import ParagraphStyle
 from docx.table import Table, _Cell, _Row
@@ -25,7 +29,7 @@ from docx.text.font import Font
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from tools.safe_io import atomic_output, check_output, checked_path
 
@@ -106,8 +110,38 @@ def _row_cells(row: _Row, cols: int) -> tuple[_Cell, ...]:
     return row.cells
 
 
+def _story_blocks(container):
+    # python-docx omits block-level content controls from iter_inner_content().
+    root = container.element.body if isinstance(container, WordDocument) else container._element
+
+    def blocks(parent):
+        for child in parent:
+            if child.tag == qn("w:p"):
+                yield Paragraph(child, container)
+            elif child.tag == qn("w:tbl"):
+                yield Table(child, container)
+            elif child.tag == qn("w:sdt"):
+                content = child.find(qn("w:sdtContent"))
+                if content is not None:
+                    yield from blocks(content)
+
+    yield from blocks(root)
+
+
+def _protected_elements(paragraph: Paragraph) -> list[str]:
+    p = paragraph._p
+    result = []
+    if next(p.iterancestors(qn("w:sdt")), None) is not None or p.find(".//" + qn("w:sdt")) is not None:
+        result.append("sdt")
+    if next(p.iter(qn("w:fldChar"), qn("w:fldSimple")), None) is not None:
+        result.append("field")
+    if next(p.iter(qn("m:oMath"), qn("m:oMathPara")), None) is not None:
+        result.append("equation")
+    return result
+
+
 def _story_paragraphs(container, include_tables: bool) -> Iterator[Paragraph]:
-    for block in container.iter_inner_content():
+    for block in _story_blocks(container):
         if isinstance(block, Paragraph):
             yield block
         elif include_tables:
@@ -225,6 +259,7 @@ def _paragraph_page(
             "index": index,
             "style": style.name[:120] if style is not None else None,
             "align": _paragraph_alignment(paragraph, style),
+            "protected_elements": _protected_elements(paragraph),
             "text": value,
         })
         if len(value) < len(text):
@@ -309,7 +344,7 @@ def read_docx(
         raise ValueError("outline_only and include_tables must be booleans.")
     source = _docx_path(file_path)
     document, size = _open_document(source)
-    paragraphs = document.paragraphs
+    paragraphs = list(_story_paragraphs(document, False))
     tables = document.tables
     if paragraphs and start_paragraph >= len(paragraphs):
         raise ValueError(
@@ -328,6 +363,7 @@ def read_docx(
         "path": str(source),
         "size_bytes": size,
         "paragraph_count": len(paragraphs),
+        "section_count": len(document.sections),
         "table_count": len(tables),
         "available_styles": [
             style.name for style in document.styles if style.type == WD_STYLE_TYPE.PARAGRAPH
@@ -370,6 +406,7 @@ _Index = Annotated[int, Field(ge=0)]
 
 
 class ReplaceText(_Input):
+    allow_overwrite_protected: bool = False
     op: Literal["replace_text"]
     old_text: str = Field(min_length=1)
     new_text: str
@@ -380,6 +417,7 @@ class ReplaceText(_Input):
 
 
 class UpdateParagraph(_Input):
+    allow_overwrite_protected: bool = False
     op: Literal["update_paragraph"]
     index: _Index
     text: str
@@ -391,6 +429,51 @@ class InsertParagraph(_Input):
     index: _Index | Literal["end"]
     text: str
     style: str | None = None
+
+
+_TocLevel = Annotated[int, Field(ge=1, le=9)]
+
+
+def _sequence_label(value: str) -> str:
+    if not any(char.isalnum() for char in value) or any(
+        not (char.isalnum() or char in " -") for char in value
+    ):
+        raise ValueError("label must contain letters or digits and may include spaces and hyphens.")
+    return value.strip(" ")
+
+
+_Label = Annotated[str, Field(min_length=1, max_length=40), AfterValidator(_sequence_label)]
+
+
+class _ContentsField(_Input):
+    index: _Index | Literal["end"]
+    title: str | None = None
+    title_align: Literal["left", "center", "right"] | None = "center"
+    title_style: str | None = None
+    hyperlinks: bool = True
+    hide_in_web: bool = True
+    page_break_after: bool = False
+
+
+class InsertToc(_ContentsField):
+    op: Literal["insert_toc"]
+    title: str | None = "DAFTAR ISI"
+    min_level: _TocLevel = 1
+    max_level: _TocLevel = 3
+    use_outline_levels: bool = True
+    placeholder_text: str = "Klik kanan lalu pilih 'Update Field' di Microsoft Word untuk memperbarui Daftar Isi."
+
+    @model_validator(mode="after")
+    def check_levels(self) -> "InsertToc":
+        if self.max_level < self.min_level:
+            raise ValueError("max_level must be greater than or equal to min_level.")
+        return self
+
+
+class InsertLofLot(_ContentsField):
+    op: Literal["insert_lof_lot"]
+    label: _Label
+    placeholder_text: str = "Klik kanan lalu pilih 'Update Field' di Microsoft Word untuk memperbarui daftar ini."
 
 
 class DeleteParagraph(_Input):
@@ -420,15 +503,40 @@ _Margin = Annotated[float, Field(ge=0.5, le=10)]
 _Hex = Annotated[str, Field(pattern=r"^#?[0-9a-fA-F]{6}$")]
 _BorderStyle = Literal["grid", "three_line", "none"]
 _TableAlign = Literal["left", "center", "right"]
+_ImageWidth = Annotated[float, Field(ge=1, le=18)]
+
+
+class InsertImage(_Input):
+    op: Literal["insert_image"]
+    index: _Index | Literal["end"]
+    image_path: str = Field(min_length=1)
+    width_cm: _ImageWidth | None = None
+    align: _TableAlign = "center"
+    keep_with_next: bool = True
+
+
+class FormatImages(_Input):
+    op: Literal["format_images"]
+    indices: Annotated[list[_Index], Field(min_length=1)] | Literal["all"] = "all"
+    align: _TableAlign | None = None
+    width_cm: _ImageWidth | None = None
+    max_width_cm: _ImageWidth | None = None
+    keep_with_next: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_width(self):
+        if self.width_cm is not None and self.max_width_cm is not None:
+            raise ValueError("Specify either width_cm or max_width_cm.")
+        return self
+
+
 _TableSpace = Annotated[float, Field(ge=0, le=72)]
 _ColumnWidth = Annotated[float, Field(ge=0.5, le=25)]
 
 
-class _TextFormatting(_Input):
+class _FontSettings(_Input):
     font_name: str | None = None
     font_size_pt: float | None = Field(default=None, ge=6, le=72)
-    color_hex: _Hex | None = None
-    line_spacing: float | None = Field(default=None, ge=0.5, le=4)
 
     @field_validator("font_name")
     @classmethod
@@ -438,7 +546,54 @@ class _TextFormatting(_Input):
         return name
 
 
+class _FontOptions(_FontSettings):
+    color_hex: _Hex | None = None
+
+
+class InsertSectionBreak(_Input):
+    op: Literal["insert_section_break"]
+    index: _Index | Literal["end"]
+    break_type: Literal["next_page", "continuous", "odd_page", "even_page"] = "next_page"
+
+
+_PagePosition = Literal["bottom_center", "bottom_right", "bottom_left", "top_right", "top_center", "top_left", "none"]
+
+
+class SetPageNumbers(_FontSettings):
+    op: Literal["set_page_numbers"]
+    section_index: _Index | Literal["all"] = 0
+    number_format: Literal["decimal", "lower_roman", "upper_roman", "none"] = "decimal"
+    start_at: int | None = Field(default=None, ge=1)
+    position: _PagePosition = "bottom_center"
+    different_first_page: bool | None = None
+    first_page_position: _PagePosition | None = None
+    unlink_from_previous: bool = True
+    font_size_pt: float | None = Field(default=None, ge=6, le=24)
+
+
+class InsertCaption(_FontOptions):
+    op: Literal["insert_caption"]
+    index: _Index | Literal["end"]
+    label: _Label
+    text: str
+    separator: str = ". "
+    include_chapter_number: bool = False
+    chapter_heading_level: _TocLevel = 1
+    chapter_separator: str = Field(default=".", pattern=r"^[.:-]{1,3}$")
+    align: Literal["left", "center", "right"] = "center"
+    style: str | None = None
+    bold: bool | None = None
+    italic: bool | None = None
+    keep_with_next: bool = False
+
+
+class _TextFormatting(_FontOptions):
+    line_spacing: float | None = Field(default=None, ge=0.5, le=4)
+
+
 class _Formatting(_TextFormatting):
+    page_break_before: bool | None = None
+    keep_with_next: bool | None = None
     bold: bool | None = None
     italic: bool | None = None
     underline: bool | None = None
@@ -508,7 +663,9 @@ class SetPageSetup(_Input):
 
 Operation = Annotated[
     ReplaceText | UpdateParagraph | InsertParagraph | DeleteParagraph | UpdateTableCell | AddTableRow
-    | FormatParagraphs | UpdateStyle | SetPageSetup | FormatTable | DeleteTableRow | InsertTable,
+    | FormatParagraphs | UpdateStyle | SetPageSetup | FormatTable | DeleteTableRow | InsertTable
+    | InsertToc | InsertCaption | InsertLofLot | InsertImage | FormatImages
+    | InsertSectionBreak | SetPageNumbers,
     Field(discriminator="op"),
 ]
 _Operations = Annotated[list[Operation], Field(min_length=1, max_length=100)]
@@ -578,6 +735,11 @@ def _validate_operations(
 ) -> dict[int, int]:
     deleted = set()
     sections = list(document.sections)
+    # Keep section boundaries in the same original paragraph coordinates as edits.
+    boundaries = [
+        i + 1 for i, p in enumerate(paragraphs)
+        if p._p.pPr is not None and p._p.pPr.sectPr is not None
+    ]
     sized = set()
     layouts = []
     if any(isinstance(op, (FormatTable, InsertTable, DeleteTableRow, UpdateTableCell, AddTableRow))
@@ -588,10 +750,24 @@ def _validate_operations(
     for number, operation in enumerate(operations):
         if isinstance(operation, ReplaceText):
             continue
-        if isinstance(operation, SetPageSetup):
+        if isinstance(operation, InsertSectionBreak):
+            anchor = len(paragraphs) if operation.index == "end" else operation.index
+            if operation.index != "end" and (anchor >= len(paragraphs) or anchor in deleted):
+                raise ValueError(f"Operation {number}: paragraph index {anchor} is out of range or deleted.")
+            position = bisect_right(boundaries, anchor)
+            source = sections[position]
+            projected = Section(source._sectPr.clone(), document.part)
+            if source in sized:
+                sized.add(projected)
+            sections.insert(position, projected)
+            boundaries.insert(position, anchor)
+            continue
+        if isinstance(operation, (SetPageSetup, SetPageNumbers)):
             index = operation.section_index
             if index != "all" and index >= len(sections):
                 raise ValueError(f"Operation {number}: section_index {index} is out of range.")
+            if isinstance(operation, SetPageNumbers):
+                continue
             targets = sections if index == "all" else [sections[index]]
             for section in targets:
                 if operation.paper_size is not None:
@@ -604,9 +780,10 @@ def _validate_operations(
         if isinstance(operation, UpdateStyle):
             _check_paragraph_style(document, operation.style_name)
             continue
-        if isinstance(operation, FormatParagraphs):
-            _check_paragraph_style(document, operation.style)
-            _check_paragraph_style(document, operation.style_filter)
+        if isinstance(operation, (FormatParagraphs, FormatImages)):
+            if isinstance(operation, FormatParagraphs):
+                _check_paragraph_style(document, operation.style)
+                _check_paragraph_style(document, operation.style_filter)
             if operation.indices != "all":
                 for index in operation.indices:
                     if index >= len(paragraphs) or index in deleted:
@@ -614,16 +791,31 @@ def _validate_operations(
                             f"Operation {number}: paragraph index {index} is out of range or deleted."
                         )
             continue
-        if isinstance(operation, (UpdateParagraph, DeleteParagraph, InsertParagraph)):
+        if isinstance(operation, (
+            UpdateParagraph, DeleteParagraph, InsertParagraph, InsertCaption, InsertImage, _ContentsField,
+        )):
             index = operation.index
             if index != "end" and (index >= len(paragraphs) or index in deleted):
                 raise ValueError(f"Operation {number}: paragraph index {index} is out of range or deleted.")
-            if isinstance(operation, DeleteParagraph):
+            if isinstance(operation, UpdateParagraph) and not operation.allow_overwrite_protected:
+                protected = _protected_elements(paragraphs[index])
+                if protected:
+                    raise ValueError(
+                        f"Paragraph {index} contains protected elements: {', '.join(protected)}. "
+                        "Set allow_overwrite_protected=true to overwrite."
+                    )
+            if isinstance(operation, InsertImage):
+                _image_source(operation.image_path)
+            elif isinstance(operation, DeleteParagraph):
                 deleted.add(index)
                 # A paragraph can own the section break removed with it.
                 props = paragraphs[index]._p.pPr
                 if props is not None and props.sectPr is not None:
-                    sections = [s for s in sections if s._sectPr is not props.sectPr]
+                    position = boundaries.index(index + 1)
+                    boundaries.pop(position)
+                    sections.pop(position)
+            elif isinstance(operation, _ContentsField):
+                _check_paragraph_style(document, operation.title_style)
             else:
                 _check_paragraph_style(document, operation.style)
             continue
@@ -650,6 +842,7 @@ def _validate_operations(
 
 class _Changes:
     def __init__(self):
+        self.skipped_protected_paragraphs: set[int] = set()
         self.count = 0
         self.truncated = False
         self.items: list[dict[str, Any]] = []
@@ -665,7 +858,7 @@ class _Changes:
         self._record({"op": op, **location, "before": before[:200], "after": after[:200]}, 1)
 
     def formatting(
-        self, operation: FormatParagraphs | UpdateStyle | SetPageSetup | FormatTable,
+        self, operation: FormatParagraphs | FormatImages | UpdateStyle | SetPageSetup | SetPageNumbers | FormatTable,
         count: int, **summary: Any,
     ) -> None:
         properties = operation.model_dump(
@@ -728,12 +921,23 @@ def _replacement_paragraphs(document: WordDocument, operation: ReplaceText) -> I
                     yield from _story_paragraphs(story, operation.include_tables)
 
 
-def _replace_text(document: WordDocument, operation: ReplaceText, changes: _Changes) -> None:
+def _replace_text(
+    document: WordDocument, operation: ReplaceText, changes: _Changes, original_indices: dict,
+) -> None:
     flags = 0 if operation.case_sensitive else re.IGNORECASE
     pattern = re.compile(re.escape(operation.old_text), flags)
     added = 0
     for paragraph in _replacement_paragraphs(document, operation):
-        runs = [(run, run.text) for run in _runs(paragraph)]
+        protected = _protected_elements(paragraph)
+        if protected and not operation.allow_overwrite_protected:
+            index = original_indices.get(paragraph._p)
+            if index is not None:
+                changes.skipped_protected_paragraphs.add(index)
+            continue
+        if protected:
+            runs = [(node, node.text or "") for node in paragraph._p.iter(qn("w:t"), qn("m:t"))]
+        else:
+            runs = [(run, run.text) for run in _runs(paragraph)]
         text = "".join(value for _, value in runs)
         matches = pattern.finditer(text)
         match = next(matches, None)
@@ -760,7 +964,13 @@ def _replace_text(document: WordDocument, operation: ReplaceText, changes: _Chan
                         break
                     match = next(matches, None) if operation.replace_all else None
                 fragments.append(text[cursor:end])
-                _set_run_text(run, "".join(fragments))
+                replacement = "".join(fragments)
+                if protected:
+                    run.text = replacement
+                    if replacement.strip() != replacement:
+                        run.set(qn("xml:space"), "preserve")
+                else:
+                    _set_run_text(run, replacement)
             start = end
             if match is None:
                 break
@@ -793,6 +1003,10 @@ def _format_font(font: Font, options: _Formatting) -> None:
 
 def _format_paragraph(target: Paragraph | ParagraphStyle, options: _Formatting) -> None:
     fmt = target.paragraph_format
+    if options.page_break_before is not None:
+        fmt.page_break_before = options.page_break_before
+    if options.keep_with_next is not None:
+        fmt.keep_with_next = options.keep_with_next
     if options.align is not None:
         fmt.alignment = _ALIGNMENT[options.align]
     if options.line_spacing is not None:
@@ -984,14 +1198,409 @@ def _delete_table_row(table: Table, operation: DeleteTableRow, changes: _Changes
     )
 
 
+def _enable_update_fields(document: WordDocument) -> None:
+    settings = document.settings.element
+    existing = settings.findall(qn("w:updateFields"))
+    if existing:
+        update = existing[0]
+        for duplicate in existing[1:]:
+            settings.remove(duplicate)
+    else:
+        update = OxmlElement("w:updateFields")
+        # CT_Settings places updateFields before compatibility and revision settings.
+        settings.insert_element_before(
+            update, "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat",
+            "w:docVars", "w:rsids", "m:mathPr", "w:attachedSchema", "w:themeFontLang",
+            "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats", "w:doNotAutoCompressPictures",
+            "w:forceUpgrade", "w:captions", "w:readModeInkLockDown", "w:smartTagType",
+            "sl:schemaLibrary", "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol", "w:listSeparator",
+        )
+    update.set(qn("w:val"), "true")
+
+
+def _append_complex_field(
+    paragraph: Paragraph,
+    instruction_text: str,
+    placeholder_text: str = "",
+    dirty: bool = True,
+    font_kwargs: dict[str, Any] | None = None,
+) -> None:
+    """Append a Word field, keeping the instruction separate from the cached result."""
+    formatting = _Formatting(**font_kwargs) if font_kwargs else None
+
+    def new_run() -> Run:
+        run = paragraph.add_run()
+        if formatting is not None:
+            _format_font(run.font, formatting)
+        return run
+
+    def marker(kind: str) -> None:
+        element = OxmlElement("w:fldChar")
+        element.set(qn("w:fldCharType"), kind)
+        if kind == "begin" and dirty:
+            element.set(qn("w:dirty"), "true")
+        new_run()._r.append(element)
+
+    marker("begin")
+    code = OxmlElement("w:instrText")
+    code.set(qn("xml:space"), "preserve")
+    code.text = instruction_text
+    new_run()._r.append(code)
+    marker("separate")
+    if placeholder_text:
+        new_run().add_text(placeholder_text)
+    marker("end")
+
+
+def _insert_list_field(
+    insert: Callable[..., Paragraph], operation: InsertToc | InsertLofLot, changes: _Changes,
+) -> None:
+    if operation.title:
+        title = insert(operation.title, style=operation.title_style or "Normal")
+        if operation.title_style is None:
+            title.runs[0].bold = True
+        if operation.title_align is not None:
+            title.alignment = _ALIGNMENT[operation.title_align]
+
+    parts = ["TOC"]
+    if isinstance(operation, InsertToc):
+        parts.append(rf'\o "{operation.min_level}-{operation.max_level}"')
+        target = {"min_level": operation.min_level, "max_level": operation.max_level}
+    else:
+        target = {"label": operation.label}
+    if operation.hyperlinks:
+        parts.append(r"\h")
+    if operation.hide_in_web:
+        parts.append(r"\z")
+    if isinstance(operation, InsertLofLot):
+        parts.append(rf'\c "{operation.label}"')
+    elif operation.use_outline_levels:
+        parts.append(r"\u")
+    instruction = " ".join(parts)
+    _append_complex_field(insert(style="Normal"), f" {instruction} ", operation.placeholder_text)
+    if operation.page_break_after:
+        insert().add_run().add_break(WD_BREAK.PAGE)
+    changes.add(
+        operation.op, "", operation.title or instruction, index=operation.index,
+        field_code=instruction, page_break_after=operation.page_break_after, **target,
+        note=(
+            "Nomor halaman dihitung otomatis saat dokumen dibuka di Microsoft Word "
+            "dan pengguna menyetujui pembaruan field (Update Field)."
+        ),
+    )
+
+
+def _insert_caption(
+    document: WordDocument, insert: Callable[..., Paragraph], operation: InsertCaption, changes: _Changes,
+) -> None:
+    style = operation.style
+    if style is None:
+        has_caption = "Caption" in document.styles and document.styles["Caption"].type == WD_STYLE_TYPE.PARAGRAPH
+        style = "Caption" if has_caption else "Normal"
+    paragraph = insert(style=style)
+    paragraph.alignment = _ALIGNMENT[operation.align]
+    paragraph.paragraph_format.keep_with_next = operation.keep_with_next
+    font_kwargs = operation.model_dump(
+        include={"font_name", "font_size_pt", "bold", "italic", "color_hex"}, exclude_none=True,
+    )
+    formatting = _Formatting(**font_kwargs)
+
+    def add_text(text: str) -> None:
+        _format_font(paragraph.add_run(text).font, formatting)
+
+    add_text(operation.label + " ")
+    # Quote multi-word sequence names so Word treats the label as a single identifier.
+    label = f'"{operation.label}"' if " " in operation.label else operation.label
+    instruction = rf"SEQ {label} \* ARABIC"
+    if operation.include_chapter_number:
+        level = operation.chapter_heading_level
+        _append_complex_field(paragraph, rf" STYLEREF {level} \s ", "1", font_kwargs=font_kwargs)
+        add_text(operation.chapter_separator)
+        instruction += rf" \s {level}"
+    _append_complex_field(paragraph, f" {instruction} ", "1", font_kwargs=font_kwargs)
+    add_text(operation.separator + operation.text)
+    changes.add(
+        operation.op, "", paragraph.text, index=operation.index, label=operation.label,
+        field_code=instruction, style=style, include_chapter_number=operation.include_chapter_number,
+    )
+
+
+def _insert_section_break(
+    document: WordDocument, paragraphs: list[Paragraph], operation: InsertSectionBreak, changes: _Changes,
+) -> None:
+    if operation.index == "end":
+        paragraph = document.add_paragraph()
+    else:
+        paragraph = paragraphs[operation.index].insert_paragraph_before()
+    index = len(paragraph._p.xpath("preceding-sibling::w:p/w:pPr/w:sectPr"))
+    active = document.sections[index]._sectPr
+    # Like Document.add_section, keep the original story definitions on the
+    # preceding content and let the new section inherit them until edited.
+    preceding = active.clone()
+    paragraph._p.get_or_add_pPr().append(preceding)
+    for reference in active.xpath("./w:headerReference | ./w:footerReference"):
+        active.remove(reference)
+    for numbering in active.findall(qn("w:pgNumType")):
+        numbering.attrib.pop(qn("w:start"), None)
+    # Word stores the start type on the properties ending the new section.
+    # The first section has no earlier break whose type must be preserved.
+    kind = {
+        "next_page": "nextPage", "continuous": "continuous", "odd_page": "oddPage", "even_page": "evenPage",
+    }[operation.break_type]
+    active.get_or_add_type().set(qn("w:val"), kind)
+    if index == 0:
+        preceding.get_or_add_type().set(qn("w:val"), kind)
+    changes.add(operation.op, "", kind, index=operation.index, section_index=index + 1, break_type=operation.break_type)
+
+
+def _detach_story(story) -> None:
+    """Make an independent copy of inherited text, fields, images and hyperlinks."""
+    if not story.is_linked_to_previous:
+        return
+    source = story._prior_headerfooter
+    while source is not None and source.is_linked_to_previous:
+        source = source._prior_headerfooter
+    story.is_linked_to_previous = False
+    if source is None:
+        return
+    part = story.part
+    part.element[:] = [deepcopy(child) for child in source.part.element]
+    for rel in source.part.rels.values():
+        target = rel.target_ref if rel.is_external else rel.target_part
+        part.rels.add_relationship(rel.reltype, target, rel.rId, rel.is_external)
+
+
+def _clear_page_fields(story) -> None:
+    """Remove PAGE fields and cached results, preserving other fields and text."""
+    for simple in story._element.iter(qn("w:fldSimple")):
+        if re.match(r"\s*PAGE\b", simple.get(qn("w:instr"), ""), re.I):
+            simple.getparent().remove(simple)
+    for paragraph in story._element.iter(qn("w:p")):
+        # Field markers and surrounding text can share a single run.
+        nodes = paragraph.xpath(".//w:r/*[not(self::w:rPr)]")
+        stack = []
+        remove = set()
+        for index, node in enumerate(nodes):
+            kind = node.get(qn("w:fldCharType"))
+            if kind == "begin":
+                stack.append((index, []))
+            elif stack and node.tag == qn("w:instrText"):
+                stack[-1][1].append(node.text or "")
+            elif stack and kind == "end":
+                start, instruction = stack.pop()
+                if re.match(r"\s*PAGE\b", "".join(instruction), re.I):
+                    remove.update(nodes[start:index + 1])
+        for child in remove:
+            run = child.getparent()
+            run.remove(child)
+            if all(item.tag == qn("w:rPr") for item in run):
+                run.getparent().remove(run)
+
+
+def _set_numbering_properties(section: Section, operation: SetPageNumbers, enabled: bool) -> None:
+    if operation.different_first_page is not None:
+        section.different_first_page_header_footer = operation.different_first_page
+    props = section._sectPr
+    for old in props.findall(qn("w:pgNumType")):
+        props.remove(old)
+    if enabled:
+        numbering = OxmlElement("w:pgNumType")
+        fmt = {"decimal": "decimal", "lower_roman": "lowerRoman", "upper_roman": "upperRoman"}
+        numbering.set(qn("w:fmt"), fmt[operation.number_format])
+        if operation.start_at is not None:
+            numbering.set(qn("w:start"), str(operation.start_at))
+        props.insert_element_before(
+            numbering, "w:cols", "w:formProt", "w:vAlign", "w:noEndnote", "w:titlePg", "w:textDirection",
+            "w:bidi", "w:rtlGutter", "w:docGrid", "w:printerSettings", "w:sectPrChange",
+        )
+
+
+def _set_page_numbers(document: WordDocument, operation: SetPageNumbers, changes: _Changes) -> None:
+    sections = list(document.sections)
+    indices = range(len(sections)) if operation.section_index == "all" else [operation.section_index]
+    enabled = operation.number_format != "none" and operation.position != "none"
+    font_kwargs = operation.model_dump(include={"font_name", "font_size_pt"}, exclude_none=True)
+    for index in indices:
+        section = sections[index]
+        _set_numbering_properties(section, operation, enabled)
+        positions = {"": operation.position}
+        if section.different_first_page_header_footer:
+            positions["first_page_"] = operation.first_page_position or operation.position
+        if document.settings.odd_and_even_pages_header_footer:
+            positions["even_page_"] = operation.position
+        for prefix, position in positions.items():
+            location, _, alignment = position.partition("_")
+            for part_name, side in (("header", "top"), ("footer", "bottom")):
+                name = prefix + part_name
+                story = getattr(section, name)
+                # Snapshot a linked successor before changing its source.
+                if operation.section_index != "all" and index + 1 < len(sections):
+                    _detach_story(getattr(sections[index + 1], name))
+                if operation.unlink_from_previous or not enabled or position == "none":
+                    _detach_story(story)
+                elif index and story.is_linked_to_previous:
+                    continue
+                _clear_page_fields(story)
+                if enabled and location == side:
+                    paragraph = story.paragraphs[-1] if story.paragraphs else None
+                    if paragraph is None or any(child.tag != qn("w:pPr") for child in paragraph._p):
+                        paragraph = story.add_paragraph()
+                    paragraph.alignment = _ALIGNMENT[alignment]
+                    _append_complex_field(paragraph, " PAGE ", font_kwargs=font_kwargs)
+    if enabled:
+        _enable_update_fields(document)
+    changes.formatting(operation, len(indices), sections_count=len(indices), section_index=operation.section_index)
+
+
+def _field_instructions(root) -> Iterator[str]:
+    """Word can split a single instruction across several runs, even inside a nested field."""
+    marker, code, simple = (qn(f"w:{name}") for name in ("fldChar", "instrText", "fldSimple"))
+    stack: list[list[str] | None] = []
+    fragments = []
+    for node in root.iter(qn("w:p"), marker, code, simple):
+        # Some producers leave instruction runs without field markers. Join
+        # adjacent pieces only within their paragraph, never across paragraphs.
+        if fragments and node.tag != code:
+            yield "".join(fragments)
+            fragments.clear()
+        if node.tag == simple:
+            yield node.get(qn("w:instr"), "")
+        elif node.tag == code:
+            if not stack:
+                fragments.append(node.text or "")
+            elif stack[-1] is not None:
+                stack[-1].append(node.text or "")
+        elif node.tag == marker:
+            kind = node.get(qn("w:fldCharType"))
+            if kind == "begin":
+                stack.append([])
+            elif stack and kind in ("separate", "end"):
+                instruction = stack.pop()
+                if instruction:
+                    yield "".join(instruction)
+                if kind == "separate":
+                    stack.append(None)
+    if fragments:
+        yield "".join(fragments)
+
+
+def _field_stories(document: WordDocument) -> Iterator[Any]:
+    """Visit each Word story once, without creating missing headers or footers."""
+    yield document.element.body
+    seen = set()
+    for rel in document.part.rels.values():
+        if rel.is_external or rel.reltype not in (RT.HEADER, RT.FOOTER, RT.FOOTNOTES, RT.ENDNOTES):
+            continue
+        part = rel.target_part
+        if part not in seen:
+            seen.add(part)
+            # python-docx exposes footnotes and endnotes as generic package parts.
+            yield part.element if rel.reltype in (RT.HEADER, RT.FOOTER) else parse_xml(part.blob)
+
+
+def _caption_counts(document: WordDocument) -> Counter[str]:
+    counts = Counter()
+    for root in _field_stories(document):
+        for instruction in _field_instructions(root):
+            match = re.match(r'^\s*SEQ\s+(?:"([^"]+)"|([^\s"\\]+))(?=\s|\\|$)', instruction, re.IGNORECASE)
+            if match:
+                label = match[1] or match[2]
+                counts[label.casefold()] += 1
+    return counts
+
+
+def _field_diagnostics(document: WordDocument, changes: _Changes) -> None:
+    # Use the final document, including headings and captions inserted later in this batch.
+    lists = [item for item in changes.items if item["op"] == "insert_lof_lot"]
+    if lists:
+        counts = _caption_counts(document)
+        for item in lists:
+            label = item["label"]
+            count = counts[label.casefold()]
+            item["detected_captions_count"] = count
+            if not count:
+                item["warning"] = (
+                    f"Belum ada caption SEQ berlabel {label}. Daftar akan kosong "
+                    "sampai caption dibuat dengan insert_caption."
+                )
+    summaries = [item for item in changes.items if item["op"] == "insert_toc"]
+    if not summaries:
+        return
+    heading_styles = {}
+    for style in document.styles:
+        match = re.fullmatch(r"Heading ([1-9])", style.name or "", re.IGNORECASE)
+        if match and style.type == WD_STYLE_TYPE.PARAGRAPH:
+            heading_styles[style.style_id] = int(match[1])
+
+    # Count each paragraph once per requested range, even if both indicators match.
+    levels = Counter()
+    for paragraph in document.paragraphs:
+        level = heading_styles.get(paragraph._p.style)
+        props = paragraph._p.pPr
+        outline = props.find(qn("w:outlineLvl")) if props is not None else None
+        # Word stores outline levels 1–9 as 0–8. Value 9 denotes body text.
+        value = outline.get(qn("w:val")) if outline is not None else None
+        direct = int(value) + 1 if value and re.fullmatch("[0-8]", value) else None
+        if level or direct:
+            levels[level, direct] += 1
+    for item in summaries:
+        selected = range(item["min_level"], item["max_level"] + 1)
+        count = sum(n for (style, direct), n in levels.items() if style in selected or direct in selected)
+        item["detected_headings_count"] = count
+        if not count:
+            item["warning"] = (
+                "Belum ada Heading yang terdeteksi pada rentang ini. "
+                "Daftar Isi akan kosong sampai style Heading diterapkan."
+            )
+
+
+def _format_images(
+    document: WordDocument, paragraphs: list[Paragraph], operation: FormatImages, changes: _Changes,
+) -> None:
+    targets = (
+        _story_paragraphs(document, True) if operation.indices == "all"
+        else (paragraphs[i] for i in dict.fromkeys(operation.indices))
+    )
+    width = Cm(operation.width_cm) if operation.width_cm is not None else None
+    maximum = Cm(operation.max_width_cm) if operation.max_width_cm is not None else None
+    count = 0
+    for paragraph in targets:
+        pictures = paragraph._p.xpath(".//w:drawing/wp:inline[a:graphic/a:graphicData/pic:pic]")
+        if not pictures:
+            continue
+        if operation.align is not None:
+            paragraph.alignment = _ALIGNMENT[operation.align]
+        if operation.keep_with_next is not None:
+            paragraph.paragraph_format.keep_with_next = operation.keep_with_next
+        for picture in pictures:
+            shape = InlineShape(picture)
+            count += 1
+            if width is None and (maximum is None or shape.width <= maximum):
+                continue
+            if shape.width <= 0:
+                raise ValueError("Cannot resize an inline image with zero width.")
+            # InlineShape setters synchronize wp:extent and the picture transform.
+            new_width = width or maximum
+            shape.height = round(shape.height * new_width / shape.width)
+            shape.width = new_width
+    changes.formatting(operation, count, images_count=count)
+
+
 def _apply_operations(document: WordDocument, operations: _Operations) -> _Changes:
-    paragraphs = document.paragraphs
+    paragraphs = list(_story_paragraphs(document, False))
+    original_indices = {p._p: i for i, p in enumerate(paragraphs)}
     tables = document.tables
     insert_positions = _validate_operations(document, operations, paragraphs, tables)
     changes = _Changes()
     for number, operation in enumerate(operations):
         if isinstance(operation, ReplaceText):
-            _replace_text(document, operation, changes)
+            _replace_text(document, operation, changes, original_indices)
+        elif isinstance(operation, InsertSectionBreak):
+            _insert_section_break(document, paragraphs, operation, changes)
+        elif isinstance(operation, SetPageNumbers):
+            _set_page_numbers(document, operation, changes)
+        elif isinstance(operation, FormatImages):
+            _format_images(document, paragraphs, operation, changes)
         elif isinstance(operation, FormatParagraphs):
             _format_paragraphs(paragraphs, operation, changes)
         elif isinstance(operation, UpdateStyle):
@@ -1007,15 +1616,32 @@ def _apply_operations(document: WordDocument, operations: _Operations) -> _Chang
         elif isinstance(operation, UpdateParagraph):
             paragraph = paragraphs[operation.index]
             changes.add(operation.op, paragraph.text, operation.text, index=operation.index)
+            if operation.allow_overwrite_protected and _protected_elements(paragraph):
+                paragraph.clear()
             _update_paragraph(paragraph, operation.text)
             if operation.style is not None:
                 paragraph.style = operation.style
-        elif isinstance(operation, InsertParagraph):
-            if operation.index == "end":
-                document.add_paragraph(operation.text, operation.style)
+        elif isinstance(operation, (InsertParagraph, InsertToc, InsertCaption, InsertLofLot, InsertImage)):
+            # Reuse the original anchor for every paragraph so field blocks stay in order.
+            insert = (
+                document.add_paragraph if operation.index == "end"
+                else paragraphs[operation.index].insert_paragraph_before
+            )
+            if isinstance(operation, InsertParagraph):
+                insert(operation.text, operation.style)
+                changes.add(operation.op, "", operation.text, index=operation.index)
+            elif isinstance(operation, InsertImage):
+                paragraph = insert()
+                paragraph.alignment = _ALIGNMENT[operation.align]
+                paragraph.paragraph_format.keep_with_next = operation.keep_with_next
+                width = Cm(operation.width_cm) if operation.width_cm is not None else None
+                source = _image_source(operation.image_path)
+                _add_picture(paragraph.add_run(), source, width)
+                changes.add(operation.op, "", source.name, index=operation.index, width_cm=operation.width_cm)
+            elif isinstance(operation, InsertCaption):
+                _insert_caption(document, insert, operation, changes)
             else:
-                paragraphs[operation.index].insert_paragraph_before(operation.text, operation.style)
-            changes.add(operation.op, "", operation.text, index=operation.index)
+                _insert_list_field(insert, operation, changes)
         elif isinstance(operation, DeleteParagraph):
             paragraph = paragraphs[operation.index]
             changes.add(operation.op, paragraph.text, "", index=operation.index)
@@ -1064,6 +1690,9 @@ def _apply_operations(document: WordDocument, operations: _Operations) -> _Chang
                 operation.op, "", " | ".join(operation.cells),
                 table_index=operation.table_index, row=len(table.rows) - 1,
             )
+    if any(isinstance(op, (_ContentsField, InsertCaption)) for op in operations):
+        _enable_update_fields(document)
+        _field_diagnostics(document, changes)
     return changes
 
 
@@ -1094,6 +1723,7 @@ def edit_docx(
         "changes_count": changes.count,
         "changes": changes.items,
         "changes_truncated": changes.truncated,
+        "skipped_protected_paragraphs": sorted(changes.skipped_protected_paragraphs),
     }
     if confirm:
         result["size_bytes"] = _save_document(document, target, can_replace)
@@ -1167,16 +1797,19 @@ def _add_table(document: WordDocument, block: TableBlock | InsertTable) -> Table
     return table
 
 
-def _add_picture(document: WordDocument, block: ImageBlock) -> None:
-    source = checked_path(block.path)
+def _image_source(path: str) -> Path:
+    source = checked_path(path)
     if source.suffix.lower() not in _IMAGE_EXTENSIONS:
         raise ValueError("Expected a PNG, JPEG, BMP, GIF or TIFF image.")
     if not source.is_file():
         raise FileNotFoundError(f"Image not found: {source}")
-    width = Inches(block.width_inches) if block.width_inches is not None else None
+    return source
+
+
+def _add_picture(target: WordDocument | Run, source: Path, width: int | None) -> None:
     try:
         with source.open("rb") as stream:
-            document.add_picture(stream, width=width)
+            target.add_picture(stream, width=width)
     except (InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError) as exc:
         raise ValueError(f"Invalid or unsupported image: {source.name}") from exc
 
@@ -1216,7 +1849,8 @@ def create_docx(
         elif isinstance(block, PageBreak):
             document.add_page_break()
         elif isinstance(block, ImageBlock):
-            _add_picture(document, block)
+            width = Inches(block.width_inches) if block.width_inches is not None else None
+            _add_picture(document, _image_source(block.path), width)
     return {
         "created": True,
         "path": str(target),
@@ -1230,7 +1864,7 @@ def register_docx_tools(mcp: FastMCP) -> None:
     mcp.tool(description=read_docx.__doc__)(read_docx)
     mcp.tool(
         description=(
-            "Preview Word edits, including table formatting, insertion and row deletion. "
+            "Preview Word edits, including insert_toc, insert_caption and insert_lof_lot for automatic lists. "
             "Use original paragraph indices and current table/row indices. Repeat with confirm=true. "
             "Omit output_path for in-place edits or supply a writable .docx copy."
         )
