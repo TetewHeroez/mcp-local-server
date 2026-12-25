@@ -131,9 +131,24 @@ The internal `.ocr_cache/` directory is pruned automatically at server startup a
 
 The Word tools use `python-docx` locally and accept only `.docx` files. Convert older `.doc` files first. Before reading or editing, the server checks the ZIP package for corruption and limits it to 25 MiB on disk, 2,000 entries and 100 MiB uncompressed. All document and image paths follow the existing directory, sensitive-file and Git metadata rules.
 
-1. Call `read_docx(file_path, include_headers_footers=true)` to locate text. Paragraph indices include empty paragraphs. Table, row and column indices also start at zero. The text budget covers paragraphs, table cells and optional section text together. It defaults to 25,000 characters and accepts up to 60,000. Check `truncated` for omitted content. Counts describe the entire body.
+1. Call `read_docx(file_path)` to locate content. For long documents, start with `outline_only=true`, then [read the relevant paragraph range](#reading-long-word-documents). Paragraph indices include empty paragraphs. Table, row and column indices also start at zero.
 2. Call `edit_docx` with 1–100 operations. Review `changes_count` and the first 50 before/after samples. The default preview runs in memory. Repeat the request with `confirm=true` to apply it to the current source. Supply `output_path` to edit a writable copy of a read-only source. Omitting it edits the original in place. Replacing a different existing file requires `overwrite=true`.
 3. Use `create_docx` to save a new document immediately. Set `overwrite=true` to replace an existing file. Both writing tools save to a temporary file in the destination folder and publish it atomically.
+
+### Reading long Word documents
+
+The default `read_docx(file_path)` still reads body paragraphs and full top-level table data, with headers and footers disabled. The original positional arguments `file_path`, `include_headers_footers` and `max_chars` keep their order.
+
+1. **Map the document.** Call `read_docx` with `{"file_path":"thesis.docx","outline_only":true}`. This selects paragraphs whose style contains `Heading`, `Title` or `Subtitle` (case-insensitive) or whose paragraph properties contain `w:outlineLvl`. Each keeps its original `index`, `style`, `align` and `text`. Tables show `table_index`, `rows`, `cols` and `header_preview`, a shortened list of first-row cell texts.
+2. **Read a chapter.** If a heading starts at index 80 and the next chapter starts at 160, request `{"file_path":"thesis.docx","start_paragraph":80,"end_paragraph":159,"include_tables":false}`. Both endpoints are inclusive. `start_paragraph` defaults to 0 and `end_paragraph` defaults to the last paragraph. The server clamps an end past the document and rejects an invalid start in a nonempty document.
+3. **Continue.** Check `returned_paragraph_range` for the first and last returned indices, or `null` for an empty result. When `has_more_paragraphs` is true, pass `next_start_paragraph` as the next `start_paragraph`. Keep the same end for a bounded chapter and stop when the cursor passes it. The cursor refers to the original body, so it may point to ordinary text after a heading. A range without headings advances past that range.
+4. **Inspect selected tables.** Use `{"file_path":"thesis.docx","table_indices":[2,0],"start_paragraph":80,"end_paragraph":80}` to read tables 2 and 0 in that order alongside one paragraph. Table selection is independent of the paragraph range. Omit `table_indices` for all tables, pass `[]` for none, or set `include_tables=false` to skip tables entirely. Every requested index is checked before reading table content. Use `outline_only=false` (default) for the full `data` matrix.
+
+`paragraph_count` and `table_count` always describe the whole body. The character budget is shared by paragraph text, selected table cells and optional header/footer text (`include_headers_footers=true`). It defaults to 25,000 characters, with a maximum of 60,000. A separate 2,000-item limit bounds structural overhead. `truncated` signals that a budget cut the requested content short. An explicit end alone does not set it.
+
+When the next paragraph cannot fit, the server defers it intact to the next call. If the first matching paragraph alone exceeds `max_chars`, the server returns its prefix and sets `truncated_paragraph_index`. Read that index again with a larger budget, up to 60,000, to retrieve more of it. The cursor advances by paragraph. Table or header truncation alone never creates another paragraph page.
+
+### Editing text
 
 Example edit preview:
 
@@ -363,7 +378,7 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `read_file` | Reads text, optionally selecting a line range and adding line numbers |
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
-| `read_docx` | Reads indexed paragraphs, alignment, styles, page layout, tables and optional section text |
+| `read_docx` | Maps headings, pages through indexed paragraphs and reads selected Word tables |
 | `edit_docx` | Previews or confirms edits to Word text, tables, styles and page layout |
 | `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 | `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |

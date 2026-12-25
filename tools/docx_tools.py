@@ -152,7 +152,8 @@ class _ReadBudget:
     def full(self) -> bool:
         if self.remaining <= 0 or self.items_left <= 0:
             self.truncated = True
-        return self.truncated
+            return True
+        return False
 
 
 def _paragraph_alignment(paragraph: Paragraph, style: ParagraphStyle | None) -> str | None:
@@ -188,20 +189,141 @@ def _page_setup(section: Section) -> dict[str, Any]:
     }
 
 
+def _is_outline_paragraph(paragraph: Paragraph, style: ParagraphStyle | None) -> bool:
+    name = (style.name or "").casefold() if style is not None else ""
+    if "heading" in name or "title" in name:  # "subtitle" also contains "title".
+        return True
+    properties = paragraph._p.pPr
+    return properties is not None and properties.find(qn("w:outlineLvl")) is not None
+
+
+def _paragraph_page(
+    paragraphs: list[Paragraph], start: int, stop: int, outline_only: bool, budget: _ReadBudget,
+) -> tuple[list[dict[str, Any]], int | None]:
+    page = []
+    styles: dict[str | None, ParagraphStyle | None] = {}
+    for index in range(start, stop):
+        paragraph = paragraphs[index]
+        # Style lookup walks the styles part. Resolve each distinct style just once
+        # when scanning a long document for headings.
+        style_id = paragraph._p.style
+        if style_id not in styles:
+            styles[style_id] = paragraph.style
+        style = styles[style_id]
+        if outline_only and not _is_outline_paragraph(paragraph, style):
+            continue
+        if budget.full():
+            break
+        text = paragraph.text
+        # Defer overflow to the next page. Clip only an oversized first item
+        # so a caller using the same character budget always makes progress.
+        if page and len(text) > budget.remaining:
+            budget.truncated = True
+            break
+        value = budget.take(text)
+        page.append({
+            "index": index,
+            "style": style.name[:120] if style is not None else None,
+            "align": _paragraph_alignment(paragraph, style),
+            "text": value,
+        })
+        if len(value) < len(text):
+            return page, index
+    return page, None
+
+
+def _table_selection(count: int, include_tables: bool, indices: list[int] | None) -> range | list[int]:
+    if not include_tables:
+        return []
+    if indices is None:
+        return range(count)
+    if not isinstance(indices, list):
+        raise ValueError("table_indices must be a list of zero-based integers.")
+    for index in indices:
+        if type(index) is not int or not 0 <= index < count:
+            raise ValueError(f"Invalid table_indices entry {index!r}. The document contains {count} tables.")
+    return list(dict.fromkeys(indices))
+
+
+def _read_table_row(row: _Row, cols: int, budget: _ReadBudget, preview: bool) -> list[str]:
+    cells = _row_cells(row, cols)
+    values = []
+    # Give each column a share of the preview so one long label cannot hide the rest.
+    limit = min(80, 240 // cols) if preview else None
+    for col in range(cols):
+        if budget.full():
+            break
+        offset = col - row.grid_cols_before
+        text = cells[offset].text if 0 <= offset < len(cells) else ""
+        if limit is not None:
+            text = " ".join(text[:limit + 1].split())
+            if len(text) > limit:
+                text = text[:limit - 1].rstrip() + "…"
+        values.append(budget.take(text))
+    return values
+
+
+def _read_table(table: Table, index: int, outline_only: bool, budget: _ReadBudget) -> dict[str, Any]:
+    rows, cols = table.rows, len(table.columns)
+    result: dict[str, Any] = {"table_index": index, "rows": len(rows), "cols": cols}
+    budget.items_left -= 1
+    if outline_only:
+        # python-docx implements rows[0] by constructing wrappers for every row.
+        first = next(iter(rows), None)
+        result["header_preview"] = _read_table_row(first, cols, budget, True) if first is not None else []
+    else:
+        data = []
+        for row in rows:
+            if budget.full():
+                break
+            data.append(_read_table_row(row, cols, budget, False))
+        result["data"] = data
+    return result
+
+
 def read_docx(
     file_path: str,
     include_headers_footers: bool = False,
     max_chars: int = 25000,
+    start_paragraph: int = 0,
+    end_paragraph: int | None = None,
+    outline_only: bool = False,
+    include_tables: bool = True,
+    table_indices: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Read indexed paragraphs, styles, first-section layout, tables and optional section text."""
+    """Start large Word files with outline_only=True for headings and table previews.
+
+    Read inclusive zero-based start_paragraph/end_paragraph ranges with include_tables=False
+    for text only. When has_more_paragraphs is true, resume at next_start_paragraph.
+    Use table_indices to select tables by their original zero-based indices.
+    """
     if type(max_chars) is not int or not 1 <= max_chars <= 60000:
         raise ValueError("max_chars must be between 1 and 60000.")
     if not isinstance(include_headers_footers, bool):
         raise ValueError("include_headers_footers must be a boolean.")
+    if type(start_paragraph) is not int or start_paragraph < 0:
+        raise ValueError("start_paragraph must be a non-negative integer.")
+    if end_paragraph is not None and (type(end_paragraph) is not int or end_paragraph < start_paragraph):
+        raise ValueError("end_paragraph must be an integer greater than or equal to start_paragraph.")
+    if not isinstance(outline_only, bool) or not isinstance(include_tables, bool):
+        raise ValueError("outline_only and include_tables must be booleans.")
     source = _docx_path(file_path)
     document, size = _open_document(source)
     paragraphs = document.paragraphs
     tables = document.tables
+    if paragraphs and start_paragraph >= len(paragraphs):
+        raise ValueError(
+            f"start_paragraph {start_paragraph} is out of range. Last paragraph index: {len(paragraphs) - 1}."
+        )
+    stop = len(paragraphs) if end_paragraph is None else min(end_paragraph + 1, len(paragraphs))
+    selected = _table_selection(len(tables), include_tables, table_indices)
+
+    budget = _ReadBudget(max_chars)
+    page, clipped = _paragraph_page(paragraphs, start_paragraph, stop, outline_only, budget)
+    returned = [page[0]["index"], page[-1]["index"]] if page else None
+    # An explicit outline window may contain only body text. Advance past it.
+    cursor = returned[1] + 1 if returned else stop
+    more = cursor < len(paragraphs)
     result = {
         "path": str(source),
         "size_bytes": size,
@@ -211,40 +333,18 @@ def read_docx(
             style.name for style in document.styles if style.type == WD_STYLE_TYPE.PARAGRAPH
         ],
         "page_setup": _page_setup(document.sections[0]) if len(document.sections) else None,
-        "paragraphs": [],
+        "paragraphs": page,
+        "returned_paragraph_range": returned,
+        "has_more_paragraphs": more,
+        "next_start_paragraph": cursor if more else None,
         "tables": [],
     }
-    budget = _ReadBudget(max_chars)
-    for index, paragraph in enumerate(paragraphs):
+    if clipped is not None:
+        result["truncated_paragraph_index"] = clipped
+    for index in selected:
         if budget.full():
             break
-        style = paragraph.style
-        result["paragraphs"].append({
-            "index": index,
-            "style": style.name[:120] if style is not None else None,
-            "align": _paragraph_alignment(paragraph, style),
-            "text": budget.take(paragraph.text),
-        })
-    for index, table in enumerate(tables):
-        if budget.full():
-            break
-        cols = len(table.columns)
-        data = []
-        result["tables"].append({
-            "table_index": index, "rows": len(table.rows), "cols": cols, "data": data,
-        })
-        budget.items_left -= 1
-        for row in table.rows:
-            if budget.full():
-                break
-            values = []
-            cells = _row_cells(row, cols)
-            for col in range(cols):
-                if budget.full():
-                    break
-                offset = col - row.grid_cols_before
-                values.append(budget.take(cells[offset].text if 0 <= offset < len(cells) else ""))
-            data.append(values)
+        result["tables"].append(_read_table(tables[index], index, outline_only, budget))
     if include_headers_footers:
         result["headers_footers"] = []
         for index, stories in enumerate(_section_stories(document)):
@@ -255,7 +355,8 @@ def read_docx(
             for name, story in stories.items():
                 if budget.full():
                     break
-                entry[name] = budget.take("\n".join(p.text for p in _story_paragraphs(story, True)))
+                parts = _story_paragraphs(story, include_tables and not outline_only)
+                entry[name] = budget.take("\n".join(p.text for p in parts))
             result["headers_footers"].append(entry)
     result["truncated"] = budget.truncated
     return result
@@ -1126,7 +1227,7 @@ def create_docx(
 
 
 def register_docx_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Read indexed Word paragraphs, tables and optional section headers/footers")(read_docx)
+    mcp.tool(description=read_docx.__doc__)(read_docx)
     mcp.tool(
         description=(
             "Preview Word edits, including table formatting, insertion and row deletion. "

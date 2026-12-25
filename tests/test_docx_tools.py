@@ -11,6 +11,7 @@ from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches
 from PIL import Image
@@ -129,6 +130,9 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual(result["size_bytes"], self.source.stat().st_size)
         self.assertFalse(result["truncated"])
         self.assertEqual(result["paragraph_count"], 3)
+        self.assertEqual(result["returned_paragraph_range"], [0, 2])
+        self.assertFalse(result["has_more_paragraphs"])
+        self.assertIsNone(result["next_start_paragraph"])
         self.assertEqual(result["table_count"], 1)
         self.assertEqual(result["paragraphs"][0], {
             "index": 0, "style": "Heading 1", "text": "Heading", "align": None,
@@ -138,10 +142,187 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual(result["tables"], [
             {"table_index": 0, "rows": 1, "cols": 2, "data": [["A", "B"]]},
         ])
-        sections = read_docx(str(self.source), include_headers_footers=True)["headers_footers"]
+        # The original three positional arguments remain valid.
+        sections = read_docx(str(self.source), True, 25000)["headers_footers"]
         self.assertEqual(len(sections), 1)
         self.assertEqual(sections[0]["header"], "Top")
         self.assertEqual(sections[0]["footer"], "Bottom")
+
+    def test_read_inclusive_paragraph_pages_keep_original_indices(self) -> None:
+        doc = Document()
+        for text in ("Opening", "", "Section", "Body", "End"):
+            doc.add_paragraph(text)
+        doc.save(str(self.source))
+
+        page = read_docx(str(self.source), start_paragraph=1, end_paragraph=2)
+        self.assertEqual(page["paragraph_count"], 5)
+        self.assertEqual([(p["index"], p["text"]) for p in page["paragraphs"]], [(1, ""), (2, "Section")])
+        self.assertEqual(page["returned_paragraph_range"], [1, 2])
+        self.assertTrue(page["has_more_paragraphs"])
+        self.assertEqual(page["next_start_paragraph"], 3)
+        self.assertFalse(page["truncated"])
+
+        last = read_docx(str(self.source), start_paragraph=page["next_start_paragraph"], end_paragraph=99)
+        self.assertEqual(last["returned_paragraph_range"], [3, 4])
+        self.assertEqual([p["text"] for p in last["paragraphs"]], ["Body", "End"])
+        self.assertFalse(last["has_more_paragraphs"])
+        self.assertIsNone(last["next_start_paragraph"])
+
+    def test_read_character_pages_defer_unfinished_paragraph_and_resume_without_gaps(self) -> None:
+        doc = Document()
+        texts = ["One", "Second", "Third", "A"]
+        for value in texts:
+            doc.add_paragraph(value)
+        doc.save(str(self.source))
+        start = 0
+        collected = []
+        for expected_range, cursor in (([0, 0], 1), ([1, 1], 2), ([2, 3], None)):
+            page = read_docx(str(self.source), start_paragraph=start, max_chars=6)
+            self.assertEqual(page["returned_paragraph_range"], expected_range)
+            self.assertEqual(page["next_start_paragraph"], cursor)
+            self.assertEqual(page["has_more_paragraphs"], cursor is not None)
+            self.assertEqual(page["truncated"], cursor is not None)
+            collected.extend((p["index"], p["text"]) for p in page["paragraphs"])
+            start = cursor
+        self.assertEqual(collected, list(enumerate(texts)))
+
+        # A single paragraph larger than the whole page must still advance the cursor.
+        clipped = read_docx(str(self.source), start_paragraph=1, max_chars=3)
+        self.assertEqual(clipped["paragraphs"][0]["text"], "Sec")
+        self.assertTrue(clipped["truncated"])
+        self.assertEqual(clipped["truncated_paragraph_index"], 1)
+        self.assertEqual(clipped["next_start_paragraph"], 2)
+
+    def test_read_empty_paragraphs_continue_after_structural_limit(self) -> None:
+        doc = Document()
+        for _ in range(2000):
+            doc.add_paragraph()
+        doc.add_paragraph("Last")
+        doc.save(str(self.source))
+
+        page = read_docx(str(self.source), max_chars=4)
+        self.assertEqual(page["returned_paragraph_range"], [0, 1999])
+        self.assertTrue(page["truncated"])
+        self.assertTrue(page["has_more_paragraphs"])
+        self.assertEqual(page["next_start_paragraph"], 2000)
+        last = read_docx(str(self.source), start_paragraph=page["next_start_paragraph"], max_chars=4)
+        self.assertEqual(last["paragraphs"][0]["text"], "Last")
+        self.assertEqual(last["returned_paragraph_range"], [2000, 2000])
+        self.assertIsNone(last["next_start_paragraph"])
+        self.assertFalse(last["truncated"])
+        self.assertNotIn("truncated_paragraph_index", last)
+
+    def test_outline_returns_only_structural_paragraphs_and_first_table_row(self) -> None:
+        doc = Document()
+        doc.add_heading("Report", level=0)
+        doc.add_paragraph("Overview", style="Subtitle")
+        doc.add_paragraph("Body " * 100)
+        doc.styles.add_style("Custom hEaDiNg label", WD_STYLE_TYPE.PARAGRAPH)
+        doc.add_paragraph("Chapter", style="Custom hEaDiNg label")
+        doc.add_paragraph("Heading in ordinary text")
+        custom = doc.add_paragraph("Method")
+        custom.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        level = OxmlElement("w:outlineLvl")
+        level.set(qn("w:val"), "2")
+        custom._p.get_or_add_pPr().append(level)
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Term"
+        table.cell(0, 1).text = "Count"
+        table.cell(1, 0).text = "Data " * 200
+        doc.save(str(self.source))
+
+        outline = read_docx(str(self.source), outline_only=True, max_chars=50)
+        self.assertEqual([p["index"] for p in outline["paragraphs"]], [0, 1, 3, 5])
+        self.assertEqual(outline["paragraphs"][-1], {
+            "index": 5, "style": "Normal", "align": "right", "text": "Method",
+        })
+        self.assertEqual(outline["returned_paragraph_range"], [0, 5])
+        self.assertEqual(outline["tables"], [
+            {"table_index": 0, "rows": 2, "cols": 2, "header_preview": ["Term", "Count"]},
+        ])
+        full = read_docx(str(self.source))
+        for key in (
+            "path", "size_bytes", "paragraph_count", "table_count", "available_styles", "page_setup",
+        ):
+            self.assertEqual(outline[key], full[key])
+        self.assertFalse(outline["truncated"])
+
+        body = read_docx(str(self.source), start_paragraph=2, end_paragraph=2, outline_only=True)
+        self.assertEqual(body["paragraphs"], [])
+        self.assertIsNone(body["returned_paragraph_range"])
+        self.assertTrue(body["has_more_paragraphs"])
+        self.assertEqual(body["next_start_paragraph"], 3)
+
+    def test_outline_table_preview_respects_remaining_character_budget(self) -> None:
+        doc = Document()
+        doc.add_heading("Title", level=1)
+        table = doc.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Long header " * 80
+        table.cell(1, 0).text = "Hidden body"
+        doc.save(str(self.source))
+
+        result = read_docx(str(self.source), max_chars=15, outline_only=True)
+        header = result["tables"][0]["header_preview"]
+        self.assertTrue(header)
+        self.assertLessEqual(sum(map(len, header)), 10)
+        self.assertNotIn("data", result["tables"][0])
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["has_more_paragraphs"])
+        self.assertIsNone(result["next_start_paragraph"])
+
+    def test_select_tables_by_original_indices_and_skip_table_text(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Body")
+        for value in ("First", "Second", "Third"):
+            table = doc.add_table(rows=2, cols=1)
+            table.cell(0, 0).text = value
+            table.cell(1, 0).text = "Data"
+        doc.save(str(self.source))
+
+        text_only = read_docx(str(self.source), include_tables=False, max_chars=4)
+        self.assertEqual(text_only["table_count"], 3)
+        self.assertEqual(text_only["tables"], [])
+        self.assertFalse(text_only["truncated"])
+        self.assertFalse(text_only["has_more_paragraphs"])
+        self.assertIsNone(text_only["next_start_paragraph"])
+        selected = read_docx(str(self.source), table_indices=[2, 0])
+        self.assertEqual(selected["table_count"], 3)
+        self.assertEqual(
+            [(t["table_index"], t["data"]) for t in selected["tables"]],
+            [(2, [["Third"], ["Data"]]), (0, [["First"], ["Data"]])],
+        )
+        self.assertEqual(read_docx(str(self.source), table_indices=[])["tables"], [])
+        outline = read_docx(str(self.source), outline_only=True, table_indices=[1])
+        self.assertEqual(outline["tables"], [
+            {"table_index": 1, "rows": 2, "cols": 1, "header_preview": ["Second"]},
+        ])
+        for indices in ([0, 3], [-1], [True], [1.5], ["1"]):
+            with self.subTest(indices=indices), self.assertRaises(ValueError):
+                read_docx(str(self.source), max_chars=1, table_indices=indices)
+
+    def test_read_range_validation_and_table_only_document(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Intro")
+        doc.add_paragraph("Body")
+        doc.save(str(self.source))
+        for args in (
+            {"start_paragraph": -1}, {"start_paragraph": 2}, {"end_paragraph": -1},
+            {"start_paragraph": 1, "end_paragraph": 0}, {"start_paragraph": True},
+            {"end_paragraph": 0.5}, {"outline_only": 1}, {"include_tables": "false"},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                read_docx(str(self.source), **args)
+
+        doc = Document()
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "Only"
+        doc.save(str(self.source))
+        empty = read_docx(str(self.source), start_paragraph=7)
+        self.assertEqual(empty["paragraph_count"], 0)
+        self.assertEqual(empty["paragraphs"], [])
+        self.assertIsNone(empty["returned_paragraph_range"])
+        self.assertFalse(empty["has_more_paragraphs"])
+        self.assertIsNone(empty["next_start_paragraph"])
+        self.assertEqual(empty["tables"][0]["data"], [["Only"]])
 
     def test_read_lists_paragraph_styles_alignment_and_first_section_setup(self) -> None:
         doc = Document()
