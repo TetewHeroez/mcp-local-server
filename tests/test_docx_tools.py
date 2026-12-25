@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 import zipfile
@@ -6,12 +7,24 @@ from unittest.mock import patch
 
 from docx import Document
 from docx.document import Document as WordDocument
+from docx.enum.section import WD_ORIENT
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.shared import Inches
+from docx.oxml.ns import qn
+from docx.shared import Cm, Inches
 from PIL import Image
 
 from tools import docx_tools
 from tools.docx_tools import create_docx, edit_docx, read_docx
+
+
+_FONT_THEMES = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")
+
+
+def _seed_theme_fonts(target) -> None:
+    fonts = target.element.get_or_add_rPr().get_or_add_rFonts()
+    for attr in _FONT_THEMES:
+        fonts.set(qn(f"w:{attr}"), "majorAscii")
 
 
 class DocxToolsTests(unittest.TestCase):
@@ -117,7 +130,7 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual(result["paragraph_count"], 3)
         self.assertEqual(result["table_count"], 1)
         self.assertEqual(result["paragraphs"][0], {
-            "index": 0, "style": "Heading 1", "text": "Heading",
+            "index": 0, "style": "Heading 1", "text": "Heading", "align": None,
         })
         self.assertEqual(result["paragraphs"][-1]["index"], 2)
         self.assertEqual(result["paragraphs"][-1]["text"], "Text")
@@ -128,6 +141,39 @@ class DocxToolsTests(unittest.TestCase):
         self.assertEqual(len(sections), 1)
         self.assertEqual(sections[0]["header"], "Top")
         self.assertEqual(sections[0]["footer"], "Bottom")
+
+    def test_read_lists_paragraph_styles_alignment_and_first_section_setup(self) -> None:
+        doc = Document()
+        doc.styles.add_style("Abstract text", WD_STYLE_TYPE.PARAGRAPH)
+        doc.styles.add_style("Inline emphasis", WD_STYLE_TYPE.CHARACTER)
+        for alignment in (
+            WD_ALIGN_PARAGRAPH.LEFT, WD_ALIGN_PARAGRAPH.CENTER,
+            WD_ALIGN_PARAGRAPH.RIGHT, WD_ALIGN_PARAGRAPH.JUSTIFY, None,
+        ):
+            doc.add_paragraph("Body").alignment = alignment
+        section = doc.sections[0]
+        section.orientation = WD_ORIENT.LANDSCAPE
+        section.page_width, section.page_height = Cm(29.7), Cm(21)
+        section.top_margin, section.bottom_margin = Cm(4), Cm(3)
+        section.left_margin, section.right_margin = Cm(4), Cm(3)
+        doc.save(str(self.source))
+
+        result = read_docx(str(self.source))
+        for name in ("Normal", "Heading 1", "Heading 2", "Heading 3", "Abstract text"):
+            self.assertIn(name, result["available_styles"])
+        self.assertNotIn("Inline emphasis", result["available_styles"])
+        self.assertEqual(
+            [item["align"] for item in result["paragraphs"]],
+            ["left", "center", "right", "justify", None],
+        )
+        setup = result["page_setup"]
+        self.assertEqual(setup["orientation"], "landscape")
+        for key, cm in (
+            ("page_width_cm", 29.7), ("page_height_cm", 21),
+            ("margin_top_cm", 4), ("margin_bottom_cm", 3),
+            ("margin_left_cm", 4), ("margin_right_cm", 3),
+        ):
+            self.assertAlmostEqual(setup[key], cm, delta=0.01)
 
     def test_read_limits_across_paragraphs_tables_and_sections(self) -> None:
         doc = Document()
@@ -220,6 +266,246 @@ class DocxToolsTests(unittest.TestCase):
                     create_docx(str(path), [block], overwrite=True)
                 with self.assertRaises(PermissionError):
                     edit_docx(str(self.source), [edit], str(path), overwrite=True)
+
+    def assert_explicit_font(self, target, name: str) -> None:
+        self.assertEqual(target.font.name, name)
+        fonts = target.element.find(qn("w:rPr")).find(qn("w:rFonts"))
+        for attr in ("ascii", "hAnsi", "cs", "eastAsia"):
+            self.assertEqual(fonts.get(qn(f"w:{attr}")), name)
+        for attr in _FONT_THEMES:
+            self.assertNotIn(qn(f"w:{attr}"), fonts.attrib)
+
+    def test_format_all_by_style_preserves_runs_and_previews_without_writes(self) -> None:
+        doc = Document()
+        doc.add_heading("Title", level=1)
+        body = doc.add_paragraph()
+        for text in ("First ", "second", " and third"):
+            run = body.add_run(text)
+            run.underline = True
+            _seed_theme_fonts(run)
+        doc.add_paragraph("Other")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operation = {
+            "op": "format_paragraphs", "indices": "all", "style_filter": "Normal",
+            "font_name": "Times New Roman", "font_size_pt": 12, "color_hex": "#1a2B3c",
+            "bold": True, "italic": True, "underline": False, "align": "justify",
+            "line_spacing": 1.5, "first_line_indent_cm": 1.25, "left_indent_cm": 0.5,
+            "space_before_pt": 6, "space_after_pt": 0,
+        }
+        with patch.object(WordDocument, "save") as save:
+            preview = edit_docx(str(self.source), [operation])
+            save.assert_not_called()
+        self.assertFalse(preview["applied"])
+        self.assertEqual(preview["changes_count"], 2)
+        change = preview["changes"][0]
+        self.assertEqual(change["paragraphs_count"], 2)
+        self.assertEqual(change["properties"]["font_name"], "Times New Roman")
+        self.assertFalse(change["properties"]["underline"])
+        self.assertEqual(change["properties"]["space_after_pt"], 0)
+        self.assertEqual(self.source.read_bytes(), original)
+
+        with patch("os.replace", wraps=os.replace) as replace:
+            result = edit_docx(str(self.source), [operation], confirm=True)
+        replace.assert_called_once()
+        self.assertEqual(Path(replace.call_args.args[1]), self.source)
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["changes_count"], preview["changes_count"])
+        heading, body, other = Document(str(self.source)).paragraphs
+        self.assertIsNone(heading.alignment)
+        self.assertIsNone(heading.runs[0].font.name)
+        self.assertEqual(other.alignment, WD_ALIGN_PARAGRAPH.JUSTIFY)
+        self.assertEqual([run.text for run in body.runs], ["First ", "second", " and third"])
+        for run in body.runs:
+            self.assert_explicit_font(run, "Times New Roman")
+            self.assertEqual(run.font.size.pt, 12)
+            self.assertIs(run.bold, True)
+            self.assertIs(run.italic, True)
+            self.assertIs(run.underline, False)
+            self.assertEqual(str(run.font.color.rgb), "1A2B3C")
+        fmt = body.paragraph_format
+        self.assertEqual(body.alignment, WD_ALIGN_PARAGRAPH.JUSTIFY)
+        self.assertAlmostEqual(fmt.line_spacing, 1.5)
+        self.assertAlmostEqual(fmt.first_line_indent.cm, 1.25, delta=0.01)
+        self.assertAlmostEqual(fmt.left_indent.cm, 0.5, delta=0.01)
+        self.assertEqual(fmt.space_before.pt, 6)
+        self.assertEqual(fmt.space_after.pt, 0)
+
+    def test_format_original_index_in_writable_copy_preserves_unspecified_properties(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Remove")
+        doc.add_paragraph().add_run("Original").italic = True
+        protected = self.read_only / self.source.name
+        doc.save(str(protected))
+        original = protected.read_bytes()
+        edits = [
+            {"op": "delete_paragraph", "index": 0},
+            {"op": "insert_paragraph", "index": 1, "text": "Inserted"},
+            {"op": "format_paragraphs", "indices": [1], "style": "Heading 2",
+             "align": "center", "first_line_indent_cm": -1, "color_hex": "000000"},
+        ]
+        with self.assertRaises(PermissionError):
+            edit_docx(str(protected), edits, confirm=True)
+        edit_docx(str(protected), edits, str(self.target), confirm=True)
+        self.assertEqual(original, protected.read_bytes())
+        inserted, changed = Document(str(self.target)).paragraphs
+        self.assertEqual(inserted.style.name, "Normal")
+        self.assertEqual(changed.text, "Original")
+        self.assertEqual(changed.style.name, "Heading 2")
+        self.assertEqual(changed.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertAlmostEqual(changed.paragraph_format.first_line_indent.cm, -1, delta=0.01)
+        self.assertIs(changed.runs[0].italic, True)
+        self.assertEqual(str(changed.runs[0].font.color.rgb), "000000")
+
+    def test_update_style_replaces_theme_fonts_and_retains_direct_formatting(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Body").runs[0].bold = True
+        doc.add_heading("Chapter", level=1)
+        for name in ("Normal", "Heading 1"):
+            _seed_theme_fonts(doc.styles[name])
+        doc.save(str(self.source))
+        operations = [
+            {"op": "update_style", "style_name": "Normal", "font_name": "Times New Roman",
+             "font_size_pt": 12, "align": "justify", "line_spacing": 1.5, "italic": True,
+             "space_after_pt": 0, "first_line_indent_cm": 1.25},
+            {"op": "update_style", "style_name": "Heading 1", "font_name": "Times New Roman",
+             "font_size_pt": 14, "bold": True, "align": "center", "color_hex": "112233",
+             "space_before_pt": 18, "left_indent_cm": 1},
+        ]
+        result = edit_docx(str(self.source), operations, confirm=True)
+        self.assertEqual(result["changes_count"], 2)
+        self.assertEqual([c["styles_count"] for c in result["changes"]], [1, 1])
+        updated = Document(str(self.source))
+        normal = updated.styles["Normal"]
+        heading = updated.styles["Heading 1"]
+        for style in (normal, heading):
+            self.assert_explicit_font(style, "Times New Roman")
+        self.assertEqual(normal.font.size.pt, 12)
+        self.assertTrue(normal.font.italic)
+        self.assertEqual(normal.paragraph_format.alignment, WD_ALIGN_PARAGRAPH.JUSTIFY)
+        self.assertAlmostEqual(normal.paragraph_format.line_spacing, 1.5)
+        self.assertAlmostEqual(normal.paragraph_format.first_line_indent.cm, 1.25, delta=0.01)
+        self.assertEqual(normal.paragraph_format.space_after.pt, 0)
+        self.assertEqual(heading.font.size.pt, 14)
+        self.assertTrue(heading.font.bold)
+        self.assertEqual(str(heading.font.color.rgb), "112233")
+        self.assertEqual(heading.paragraph_format.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertEqual(heading.paragraph_format.space_before.pt, 18)
+        self.assertAlmostEqual(heading.paragraph_format.left_indent.cm, 1, delta=0.01)
+        self.assertTrue(updated.paragraphs[0].runs[0].bold)
+        self.assertIsNone(updated.paragraphs[0].runs[0].font.name)
+        self.assertEqual([p["align"] for p in read_docx(str(self.source))["paragraphs"]],
+                         ["justify", "center"])
+
+    def test_page_setup_all_sections_and_orientation_round_trip(self) -> None:
+        doc = Document()
+        doc.add_section()
+        doc.save(str(self.source))
+        setup = {
+            "op": "set_page_setup", "paper_size": "A4", "orientation": "portrait",
+            "margin_top_cm": 4, "margin_left_cm": 4, "margin_bottom_cm": 3, "margin_right_cm": 3,
+        }
+        result = edit_docx(str(self.source), [setup], confirm=True)
+        self.assertEqual(result["changes"][0]["sections_count"], 2)
+        self.assertEqual(result["changes"][0]["properties"]["paper_size"], "A4")
+        for section in Document(str(self.source)).sections:
+            self.assertAlmostEqual(section.page_width.cm, 21, delta=0.01)
+            self.assertAlmostEqual(section.page_height.cm, 29.7, delta=0.01)
+            for side, cm in (("top", 4), ("left", 4), ("bottom", 3), ("right", 3)):
+                self.assertAlmostEqual(getattr(section, f"{side}_margin").cm, cm, delta=0.01)
+
+        landscape = {"op": "set_page_setup", "section_index": 1, "orientation": "landscape"}
+        for orientation, width, height in (
+            ("landscape", 29.7, 21), ("landscape", 29.7, 21), ("portrait", 21, 29.7),
+        ):
+            with self.subTest(orientation=orientation):
+                edit_docx(str(self.source), [{**landscape, "orientation": orientation}], confirm=True)
+                first, second = Document(str(self.source)).sections
+                self.assertEqual(first.orientation, WD_ORIENT.PORTRAIT)
+                self.assertAlmostEqual(second.page_width.cm, width, delta=0.01)
+                self.assertAlmostEqual(second.page_height.cm, height, delta=0.01)
+                self.assertAlmostEqual(second.left_margin.cm, 4, delta=0.01)
+                self.assertAlmostEqual(second.bottom_margin.cm, 3, delta=0.01)
+
+        edit_docx(str(self.source), [
+            {"op": "set_page_setup", "paper_size": "Letter", "orientation": "landscape"},
+        ], confirm=True)
+        for section in Document(str(self.source)).sections:
+            self.assertEqual(section.orientation, WD_ORIENT.LANDSCAPE)
+            self.assertAlmostEqual(section.page_width.inches, 11, delta=0.001)
+            self.assertAlmostEqual(section.page_height.inches, 8.5, delta=0.001)
+
+    def test_layout_preflight_checks_deleted_breaks_and_implicit_dimensions(self) -> None:
+        doc = Document()
+        doc.add_section()
+        doc.sections[1]._sectPr._remove_pgSz()
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        rotate = {"op": "set_page_setup", "section_index": 1, "orientation": "landscape"}
+
+        with self.assertRaisesRegex(ValueError, "paper_size"):
+            edit_docx(str(self.source), [rotate], confirm=True)
+        with self.assertRaisesRegex(ValueError, "section_index"):
+            edit_docx(str(self.source), [
+                {"op": "delete_paragraph", "index": 0},
+                {**rotate, "paper_size": "A4"},
+            ], confirm=True)
+        self.assertEqual(self.source.read_bytes(), original)
+
+        edit_docx(str(self.source), [
+            {"op": "set_page_setup", "section_index": 1, "paper_size": "A4"}, rotate,
+        ], confirm=True)
+        second = Document(str(self.source)).sections[1]
+        self.assertAlmostEqual(second.page_width.cm, 29.7, delta=0.01)
+        self.assertAlmostEqual(second.page_height.cm, 21, delta=0.01)
+
+    def test_format_preview_counts_unique_targets_and_bounds_index_samples(self) -> None:
+        doc = Document()
+        for index in range(60):
+            doc.add_paragraph(str(index))
+        doc.save(str(self.source))
+        operation = {"op": "format_paragraphs", "indices": "all", "align": "right"}
+        result = edit_docx(str(self.source), [operation, {**operation, "indices": [2, 2, 3]}])
+        self.assertEqual(result["changes_count"], 62)
+        self.assertFalse(result["changes_truncated"])
+        first, second = result["changes"]
+        self.assertEqual(first["indices"], list(range(20)))
+        self.assertTrue(first["indices_truncated"])
+        self.assertEqual(second["indices"], [2, 3])
+        self.assertFalse(second["indices_truncated"])
+
+    def test_bad_formatting_is_rejected_before_any_operation_runs(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Original")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        valid = {"op": "update_paragraph", "index": 0, "text": "Changed"}
+        paragraph = {"op": "format_paragraphs", "indices": [0], "bold": True}
+        style = {"op": "update_style", "style_name": "Normal", "italic": True}
+        page = {"op": "set_page_setup", "paper_size": "A4"}
+        invalid = [
+            {**paragraph, "indices": [-1]}, {**paragraph, "indices": [0, 1]},
+            {**paragraph, "style": "Absent"}, {**paragraph, "style_filter": "Absent"},
+            {**style, "style_name": "Absent"}, {**style, "style_name": "Default Paragraph Font"},
+            {**style, "color_hex": "#12345g"}, {**paragraph, "color_hex": "abc"},
+            {**paragraph, "align": "top"}, {**style, "font_name": " "},
+            {**page, "section_index": -1}, {**page, "section_index": 1},
+            {**page, "margin_left_cm": -1}, {**page, "margin_right_cm": 10.1},
+            {**page, "margin_top_cm": 0.49}, {**page, "margin_bottom_cm": 15},
+            {**page, "paper_size": "A3"}, {**page, "orientation": "horizontal"},
+        ]
+        for field, low, high in (
+            ("font_size_pt", 6, 72), ("line_spacing", 0.5, 4),
+            ("space_before_pt", 0, 144), ("space_after_pt", 0, 144),
+            ("first_line_indent_cm", -5, 10), ("left_indent_cm", 0, 10),
+        ):
+            invalid.extend([{**paragraph, field: low - 0.1}, {**style, field: high + 0.1}])
+        with patch.object(docx_tools, "_update_paragraph") as update:
+            for operation in invalid:
+                with self.subTest(operation=operation), self.assertRaises(ValueError):
+                    edit_docx(str(self.source), [valid, operation], confirm=True)
+            update.assert_not_called()
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_preview_and_commit_cross_run_replacement_preserve_formatting(self) -> None:
         doc = Document()

@@ -8,16 +8,20 @@ from typing import Annotated, Any, Literal
 
 from docx import Document
 from docx.document import Document as WordDocument
+from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
 from docx.oxml.ns import qn
-from docx.shared import Inches
+from docx.section import Section
+from docx.shared import Cm, Inches, Pt, RGBColor
+from docx.styles.style import ParagraphStyle
 from docx.table import Table, _Cell, _Row
+from docx.text.font import Font
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from tools.safe_io import atomic_output, check_output, checked_path
 
@@ -32,6 +36,9 @@ _ALIGNMENT = {
     "right": WD_ALIGN_PARAGRAPH.RIGHT,
     "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
 }
+_ALIGNMENT_NAMES = {value: name for name, value in _ALIGNMENT.items()}
+_PAPER_SIZES = {"A4": (21.0, 29.7), "Letter": (21.59, 27.94)}
+_MARGIN_SIDES = ("top", "bottom", "left", "right")
 
 
 def _docx_path(value: str, *, writable: bool = False) -> Path:
@@ -134,12 +141,45 @@ class _ReadBudget:
         return self.truncated
 
 
+def _paragraph_alignment(paragraph: Paragraph, style: ParagraphStyle | None) -> str | None:
+    alignment = paragraph.alignment
+    seen = set()
+    while alignment is None and style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        alignment = style.paragraph_format.alignment
+        style = style.base_style
+    return _ALIGNMENT_NAMES.get(alignment)
+
+
+def _page_setup(section: Section) -> dict[str, Any]:
+    def cm(value):
+        return round(value.cm, 2) if value is not None else None
+
+    width, height = cm(section.page_width), cm(section.page_height)
+    paper = None
+    if width is not None and height is not None:
+        # Word stores dimensions in integer twips, which can round by 0.01 cm.
+        short, long = sorted((width, height))
+        for name, (w, h) in _PAPER_SIZES.items():
+            if abs(short - w) < 0.02 and abs(long - h) < 0.02:
+                paper = name
+                break
+    return {
+        "section_index": 0,
+        "paper_size": paper,
+        "page_width_cm": width,
+        "page_height_cm": height,
+        "orientation": "landscape" if section.orientation == WD_ORIENT.LANDSCAPE else "portrait",
+        **{f"margin_{side}_cm": cm(getattr(section, f"{side}_margin")) for side in _MARGIN_SIDES},
+    }
+
+
 def read_docx(
     file_path: str,
     include_headers_footers: bool = False,
     max_chars: int = 25000,
 ) -> dict[str, Any]:
-    """Read indexed body paragraphs, top-level tables and optional section text."""
+    """Read indexed paragraphs, styles, first-section layout, tables and optional section text."""
     if type(max_chars) is not int or not 1 <= max_chars <= 60000:
         raise ValueError("max_chars must be between 1 and 60000.")
     if not isinstance(include_headers_footers, bool):
@@ -153,6 +193,10 @@ def read_docx(
         "size_bytes": size,
         "paragraph_count": len(paragraphs),
         "table_count": len(tables),
+        "available_styles": [
+            style.name for style in document.styles if style.type == WD_STYLE_TYPE.PARAGRAPH
+        ],
+        "page_setup": _page_setup(document.sections[0]) if len(document.sections) else None,
         "paragraphs": [],
         "tables": [],
     }
@@ -164,6 +208,7 @@ def read_docx(
         result["paragraphs"].append({
             "index": index,
             "style": style.name[:120] if style is not None else None,
+            "align": _paragraph_alignment(paragraph, style),
             "text": budget.take(paragraph.text),
         })
     for index, table in enumerate(tables):
@@ -252,8 +297,59 @@ class AddTableRow(_Input):
     cells: list[str]
 
 
+_Align = Literal["left", "center", "right", "justify"]
+_Space = Annotated[float, Field(ge=0, le=144)]
+_Margin = Annotated[float, Field(ge=0.5, le=10)]
+
+
+class _Formatting(_Input):
+    font_name: str | None = None
+    font_size_pt: float | None = Field(default=None, ge=6, le=72)
+    bold: bool | None = None
+    italic: bool | None = None
+    underline: bool | None = None
+    color_hex: str | None = Field(default=None, pattern=r"^#?[0-9a-fA-F]{6}$")
+    align: _Align | None = None
+    line_spacing: float | None = Field(default=None, ge=0.5, le=4)
+    space_before_pt: _Space | None = None
+    space_after_pt: _Space | None = None
+    first_line_indent_cm: float | None = Field(default=None, ge=-5, le=10)
+    left_indent_cm: float | None = Field(default=None, ge=0, le=10)
+
+    @field_validator("font_name")
+    @classmethod
+    def validate_font(cls, name: str | None) -> str | None:
+        if name is not None and (not name.strip() or any(ord(char) < 32 for char in name)):
+            raise ValueError("font_name must be a non-empty font name without control characters.")
+        return name
+
+
+class FormatParagraphs(_Formatting):
+    op: Literal["format_paragraphs"]
+    indices: Annotated[list[_Index], Field(min_length=1)] | Literal["all"]
+    style_filter: str | None = None
+    style: str | None = None
+
+
+class UpdateStyle(_Formatting):
+    op: Literal["update_style"]
+    style_name: str
+
+
+class SetPageSetup(_Input):
+    op: Literal["set_page_setup"]
+    section_index: _Index | Literal["all"] = "all"
+    paper_size: Literal["A4", "Letter"] | None = None
+    orientation: Literal["portrait", "landscape"] | None = None
+    margin_top_cm: _Margin | None = None
+    margin_bottom_cm: _Margin | None = None
+    margin_left_cm: _Margin | None = None
+    margin_right_cm: _Margin | None = None
+
+
 Operation = Annotated[
-    ReplaceText | UpdateParagraph | InsertParagraph | DeleteParagraph | UpdateTableCell | AddTableRow,
+    ReplaceText | UpdateParagraph | InsertParagraph | DeleteParagraph | UpdateTableCell | AddTableRow
+    | FormatParagraphs | UpdateStyle | SetPageSetup,
     Field(discriminator="op"),
 ]
 _Operations = Annotated[list[Operation], Field(min_length=1, max_length=100)]
@@ -269,13 +365,48 @@ def _cell_at(table: Table, row: int, col: int) -> _Cell:
     return cells[offset]
 
 
+def _check_paragraph_style(document: WordDocument, name: str | None) -> None:
+    if name is not None and (
+        name not in document.styles or document.styles[name].type != WD_STYLE_TYPE.PARAGRAPH
+    ):
+        raise ValueError(f"Invalid paragraph style: {name}")
+
+
 def _validate_operations(
     document: WordDocument, operations: _Operations, paragraphs: list[Paragraph], tables: list[Table],
 ) -> None:
     deleted = set()
+    sections = list(document.sections)
+    sized = set()
     row_counts = [len(table.rows) for table in tables]
     for number, operation in enumerate(operations):
         if isinstance(operation, ReplaceText):
+            continue
+        if isinstance(operation, SetPageSetup):
+            index = operation.section_index
+            if index != "all" and index >= len(sections):
+                raise ValueError(f"Operation {number}: section_index {index} is out of range.")
+            targets = sections if index == "all" else [sections[index]]
+            for section in targets:
+                if operation.paper_size is not None:
+                    sized.add(section)
+                elif operation.orientation and section not in sized and (
+                    section.page_width is None or section.page_height is None
+                ):
+                    raise ValueError(f"Operation {number}: specify paper_size for a section with missing dimensions.")
+            continue
+        if isinstance(operation, UpdateStyle):
+            _check_paragraph_style(document, operation.style_name)
+            continue
+        if isinstance(operation, FormatParagraphs):
+            _check_paragraph_style(document, operation.style)
+            _check_paragraph_style(document, operation.style_filter)
+            if operation.indices != "all":
+                for index in operation.indices:
+                    if index >= len(paragraphs) or index in deleted:
+                        raise ValueError(
+                            f"Operation {number}: paragraph index {index} is out of range or deleted."
+                        )
             continue
         if isinstance(operation, (UpdateParagraph, DeleteParagraph, InsertParagraph)):
             index = operation.index
@@ -283,12 +414,12 @@ def _validate_operations(
                 raise ValueError(f"Operation {number}: paragraph index {index} is out of range or deleted.")
             if isinstance(operation, DeleteParagraph):
                 deleted.add(index)
-            elif operation.style is not None:
-                if (
-                    operation.style not in document.styles
-                    or document.styles[operation.style].type != WD_STYLE_TYPE.PARAGRAPH
-                ):
-                    raise ValueError(f"Invalid paragraph style: {operation.style}")
+                # A paragraph can own the section break removed with it.
+                props = paragraphs[index]._p.pPr
+                if props is not None and props.sectPr is not None:
+                    sections = [s for s in sections if s._sectPr is not props.sectPr]
+            else:
+                _check_paragraph_style(document, operation.style)
             continue
         index = operation.table_index
         if index >= len(tables):
@@ -309,12 +440,27 @@ def _validate_operations(
 class _Changes:
     def __init__(self):
         self.count = 0
+        self.truncated = False
         self.items: list[dict[str, Any]] = []
 
-    def add(self, op: str, before: str, after: str, **location: Any) -> None:
-        self.count += 1
+    def _record(self, item: dict[str, Any], count: int) -> None:
+        self.count += count
         if len(self.items) < _MAX_CHANGES:
-            self.items.append({"op": op, **location, "before": before[:200], "after": after[:200]})
+            self.items.append(item)
+        else:
+            self.truncated = True
+
+    def add(self, op: str, before: str, after: str, **location: Any) -> None:
+        self._record({"op": op, **location, "before": before[:200], "after": after[:200]}, 1)
+
+    def formatting(
+        self, operation: FormatParagraphs | UpdateStyle | SetPageSetup,
+        count: int, **summary: Any,
+    ) -> None:
+        properties = operation.model_dump(
+            exclude_none=True, exclude={"op", "indices", "style_filter", "style_name", "section_index"},
+        )
+        self._record({"op": operation.op, **summary, "properties": properties}, count)
 
 
 def _runs(paragraph: Paragraph) -> Iterator[Run]:
@@ -410,6 +556,96 @@ def _replace_text(document: WordDocument, operation: ReplaceText, changes: _Chan
             return
 
 
+def _set_font_name(font: Font, name: str) -> None:
+    font.name = name
+    # Word gives theme references precedence over the explicit script fonts.
+    fonts = font._element.get_or_add_rPr().get_or_add_rFonts()
+    for script in ("ascii", "hAnsi", "cs", "eastAsia"):
+        fonts.set(qn(f"w:{script}"), name)
+    for theme in ("asciiTheme", "hAnsiTheme", "cstheme", "csTheme", "eastAsiaTheme"):
+        fonts.attrib.pop(qn(f"w:{theme}"), None)
+
+
+def _format_font(font: Font, options: _Formatting) -> None:
+    if options.font_name is not None:
+        _set_font_name(font, options.font_name)
+    if options.font_size_pt is not None:
+        font.size = Pt(options.font_size_pt)
+    for key in ("bold", "italic", "underline"):
+        value = getattr(options, key)
+        if value is not None:
+            setattr(font, key, value)
+    if options.color_hex is not None:
+        font.color.rgb = RGBColor.from_string(options.color_hex.removeprefix("#").upper())
+
+
+def _format_paragraph(target: Paragraph | ParagraphStyle, options: _Formatting) -> None:
+    fmt = target.paragraph_format
+    if options.align is not None:
+        fmt.alignment = _ALIGNMENT[options.align]
+    if options.line_spacing is not None:
+        fmt.line_spacing = options.line_spacing
+    if options.space_before_pt is not None:
+        fmt.space_before = Pt(options.space_before_pt)
+    if options.space_after_pt is not None:
+        fmt.space_after = Pt(options.space_after_pt)
+    if options.first_line_indent_cm is not None:
+        fmt.first_line_indent = Cm(options.first_line_indent_cm)
+    if options.left_indent_cm is not None:
+        fmt.left_indent = Cm(options.left_indent_cm)
+    if isinstance(target, Paragraph):
+        for run in _runs(target):
+            _format_font(run.font, options)
+    else:
+        _format_font(target.font, options)
+
+
+def _format_paragraphs(
+    paragraphs: list[Paragraph], operation: FormatParagraphs, changes: _Changes,
+) -> None:
+    indices = range(len(paragraphs)) if operation.indices == "all" else dict.fromkeys(operation.indices)
+    count = 0
+    sample = []
+    for index in indices:
+        paragraph = paragraphs[index]
+        if paragraph._p.getparent() is None:
+            continue  # An earlier operation deleted this original paragraph.
+        if operation.style_filter is not None:
+            style = paragraph.style
+            if style is None or style.name != operation.style_filter:
+                continue
+        if operation.style is not None:
+            paragraph.style = operation.style
+        _format_paragraph(paragraph, operation)
+        count += 1
+        if len(sample) < 20:
+            sample.append(index)
+    changes.formatting(
+        operation, count, paragraphs_count=count, style_filter=operation.style_filter,
+        indices=sample, indices_truncated=count > len(sample),
+    )
+
+
+def _set_page_setup(section: Section, operation: SetPageSetup) -> None:
+    orientation = section.orientation
+    if operation.orientation is not None:
+        orientation = WD_ORIENT.LANDSCAPE if operation.orientation == "landscape" else WD_ORIENT.PORTRAIT
+        section.orientation = orientation
+    if operation.paper_size is not None or operation.orientation is not None:
+        if operation.paper_size is not None:
+            short, long = (Cm(value) for value in _PAPER_SIZES[operation.paper_size])
+        else:
+            short, long = sorted((section.page_width, section.page_height))
+        if orientation == WD_ORIENT.LANDSCAPE:
+            section.page_width, section.page_height = long, short
+        else:
+            section.page_width, section.page_height = short, long
+    for side in _MARGIN_SIDES:
+        value = getattr(operation, f"margin_{side}_cm")
+        if value is not None:
+            setattr(section, f"{side}_margin", Cm(value))
+
+
 def _apply_operations(document: WordDocument, operations: _Operations) -> _Changes:
     paragraphs = document.paragraphs
     tables = document.tables
@@ -418,6 +654,18 @@ def _apply_operations(document: WordDocument, operations: _Operations) -> _Chang
     for operation in operations:
         if isinstance(operation, ReplaceText):
             _replace_text(document, operation, changes)
+        elif isinstance(operation, FormatParagraphs):
+            _format_paragraphs(paragraphs, operation, changes)
+        elif isinstance(operation, UpdateStyle):
+            _format_paragraph(document.styles[operation.style_name], operation)
+            changes.formatting(operation, 1, styles_count=1, style_name=operation.style_name)
+        elif isinstance(operation, SetPageSetup):
+            sections = document.sections
+            index = operation.section_index
+            targets = sections if index == "all" else [sections[index]]
+            for section in targets:
+                _set_page_setup(section, operation)
+            changes.formatting(operation, len(targets), sections_count=len(targets), section_index=index)
         elif isinstance(operation, UpdateParagraph):
             paragraph = paragraphs[operation.index]
             changes.add(operation.op, paragraph.text, operation.text, index=operation.index)
@@ -482,7 +730,7 @@ def edit_docx(
         "operations_count": len(validated),
         "changes_count": changes.count,
         "changes": changes.items,
-        "changes_truncated": changes.count > len(changes.items),
+        "changes_truncated": changes.truncated,
     }
     if confirm:
         result["size_bytes"] = _save_document(document, target, can_replace)
@@ -500,7 +748,7 @@ class ParagraphBlock(_Input):
     text: str
     bold: bool = False
     italic: bool = False
-    align: Literal["left", "center", "right", "justify"] | None = None
+    align: _Align | None = None
 
 
 class ListBlock(_Input):

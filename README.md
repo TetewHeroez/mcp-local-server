@@ -152,6 +152,54 @@ Paragraph operations use the original indices throughout a call. `insert_paragra
 
 `replace_text` matches literal text within a paragraph, including across styled runs. The replacement inherits the first matching run's formatting. Matching defaults to case-sensitive, all occurrences and tables included. Set `case_sensitive=false`, `replace_all=false`, `include_tables=false` or `include_headers_footers=true` to adjust scope.
 
+### Academic formatting
+
+`read_docx` returns paragraph style names in `available_styles`. Each paragraph's `align` reflects direct formatting first, then its style and base styles. It is `null` when no supported alignment is defined. The first section's `page_setup` includes `page_width_cm`, `page_height_cm`, `orientation` and all four `margin_*_cm` values. `paper_size` is `A4`, `Letter` or `null` for other dimensions.
+
+This preview sets up an A4 thesis with 4 cm top and left margins and 3 cm bottom and right margins. It updates two paragraph styles and justifies body text:
+
+```json
+{
+  "file_path": "thesis.docx",
+  "operations": [
+    {
+      "op": "set_page_setup", "paper_size": "A4", "orientation": "portrait",
+      "margin_top_cm": 4, "margin_left_cm": 4, "margin_bottom_cm": 3, "margin_right_cm": 3
+    },
+    {
+      "op": "update_style", "style_name": "Normal", "font_name": "Times New Roman",
+      "font_size_pt": 12, "line_spacing": 1.5, "first_line_indent_cm": 1.25, "space_after_pt": 0
+    },
+    {
+      "op": "update_style", "style_name": "Heading 1", "font_name": "Times New Roman",
+      "font_size_pt": 14, "bold": true, "align": "center", "color_hex": "#000000"
+    },
+    {"op": "format_paragraphs", "indices": "all", "style_filter": "Normal", "align": "justify"}
+  ],
+  "confirm": false
+}
+```
+
+- `update_style` changes the named paragraph style wherever it is inherited. Direct formatting on individual runs still takes precedence. Use the exact `style_name` reported in `available_styles`.
+- `format_paragraphs` accepts original zero-based body paragraph indices such as `[0, 3]` or `"all"`. It uses the same paragraphs as `read_docx`, including empty paragraphs. It checks the current `style_filter` before applying an optional new `style`. Font settings apply to every run while preserving text, hyperlinks and inline images.
+- `set_page_setup` accepts a zero-based `section_index` or `"all"` (default). Set `paper_size` to `"A4"` or `"Letter"` and `orientation` to `"portrait"` or `"landscape"`. Changing orientation preserves the paper size and orders the dimensions accordingly. Set each margin independently from 0.5 to 10 cm. Supply `paper_size` if the section lacks explicit dimensions and you want to rotate it.
+
+Both paragraph and style formatting accept these optional properties. Omitted or null values preserve the existing setting.
+
+| Properties | Accepted values |
+| --- | --- |
+| `font_name`, `font_size_pt` | A font name and 6–72 pt. Explicit names replace theme references for all four Word font slots. |
+| `bold`, `italic`, `underline` | `true` or `false` |
+| `color_hex` | Six RGB hex digits, with an optional leading `#` |
+| `align` | `left`, `center`, `right`, `justify` |
+| `line_spacing` | 0.5–4 times the single-line height |
+| `space_before_pt`, `space_after_pt` | 0–144 pt |
+| `first_line_indent_cm`, `left_indent_cm` | −5 to 10 cm for the first line, 0–10 cm for the left indent. A negative first-line value creates a hanging indent. |
+
+Each formatting preview groups the selected properties and target count in one `changes` entry. Paragraph previews sample up to 20 matching indices. `changes_count` counts targeted paragraphs, style definitions and sections across operations. Review the preview and repeat with `confirm=true` to save.
+
+### Creating a document
+
 Example creation:
 
 ```json
@@ -270,8 +318,8 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `read_file` | Reads text, optionally selecting a line range and adding line numbers |
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
-| `read_docx` | Reads indexed Word paragraphs, tables and optional section text |
-| `edit_docx` | Previews or confirms an in-place Word edit or a separate copy |
+| `read_docx` | Reads indexed paragraphs, alignment, styles, page layout, tables and optional section text |
+| `edit_docx` | Previews or confirms Word content, paragraph formatting, style and page layout edits |
 | `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 | `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
 | `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |
