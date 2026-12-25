@@ -1,7 +1,9 @@
 import re
 import zipfile
 import zlib
+from bisect import bisect_right
 from collections.abc import Iterator
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -10,8 +12,10 @@ from docx import Document
 from docx.document import Document as WordDocument
 from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.section import Section
 from docx.shared import Cm, Inches, Pt, RGBColor
@@ -37,6 +41,16 @@ _ALIGNMENT = {
     "justify": WD_ALIGN_PARAGRAPH.JUSTIFY,
 }
 _ALIGNMENT_NAMES = {value: name for name, value in _ALIGNMENT.items()}
+_TABLE_ALIGNMENT = {
+    "left": WD_TABLE_ALIGNMENT.LEFT,
+    "center": WD_TABLE_ALIGNMENT.CENTER,
+    "right": WD_TABLE_ALIGNMENT.RIGHT,
+}
+_VERTICAL_ALIGNMENT = {
+    "top": WD_CELL_VERTICAL_ALIGNMENT.TOP,
+    "center": WD_CELL_VERTICAL_ALIGNMENT.CENTER,
+    "bottom": WD_CELL_VERTICAL_ALIGNMENT.BOTTOM,
+}
 _PAPER_SIZES = {"A4": (21.0, 29.7), "Letter": (21.59, 27.94)}
 _MARGIN_SIDES = ("top", "bottom", "left", "right")
 
@@ -302,19 +316,18 @@ _Space = Annotated[float, Field(ge=0, le=144)]
 _Margin = Annotated[float, Field(ge=0.5, le=10)]
 
 
-class _Formatting(_Input):
+_Hex = Annotated[str, Field(pattern=r"^#?[0-9a-fA-F]{6}$")]
+_BorderStyle = Literal["grid", "three_line", "none"]
+_TableAlign = Literal["left", "center", "right"]
+_TableSpace = Annotated[float, Field(ge=0, le=72)]
+_ColumnWidth = Annotated[float, Field(ge=0.5, le=25)]
+
+
+class _TextFormatting(_Input):
     font_name: str | None = None
     font_size_pt: float | None = Field(default=None, ge=6, le=72)
-    bold: bool | None = None
-    italic: bool | None = None
-    underline: bool | None = None
-    color_hex: str | None = Field(default=None, pattern=r"^#?[0-9a-fA-F]{6}$")
-    align: _Align | None = None
+    color_hex: _Hex | None = None
     line_spacing: float | None = Field(default=None, ge=0.5, le=4)
-    space_before_pt: _Space | None = None
-    space_after_pt: _Space | None = None
-    first_line_indent_cm: float | None = Field(default=None, ge=-5, le=10)
-    left_indent_cm: float | None = Field(default=None, ge=0, le=10)
 
     @field_validator("font_name")
     @classmethod
@@ -322,6 +335,51 @@ class _Formatting(_Input):
         if name is not None and (not name.strip() or any(ord(char) < 32 for char in name)):
             raise ValueError("font_name must be a non-empty font name without control characters.")
         return name
+
+
+class _Formatting(_TextFormatting):
+    bold: bool | None = None
+    italic: bool | None = None
+    underline: bool | None = None
+    align: _Align | None = None
+    space_before_pt: _Space | None = None
+    space_after_pt: _Space | None = None
+    first_line_indent_cm: float | None = Field(default=None, ge=-5, le=10)
+    left_indent_cm: float | None = Field(default=None, ge=0, le=10)
+
+
+class FormatTable(_TextFormatting):
+    op: Literal["format_table"]
+    table_index: _Index | Literal["all"]
+    table_align: _TableAlign | None = None
+    border_style: _BorderStyle | None = None
+    column_widths_cm: list[_ColumnWidth] | None = None
+    header_row_count: int = Field(default=1, ge=0, le=5)
+    repeat_header: bool | None = None
+    prevent_row_split: bool | None = None
+    header_shading_hex: _Hex | None = None
+    space_before_pt: _TableSpace | None = None
+    space_after_pt: _TableSpace | None = None
+    header_bold: bool | None = None
+    header_align: _Align | None = None
+    body_align: _Align | None = None
+    vertical_align: Literal["top", "center", "bottom"] | None = None
+    cell_padding_pt: float | None = Field(default=None, ge=0, le=24)
+
+
+class DeleteTableRow(_Input):
+    op: Literal["delete_table_row"]
+    table_index: _Index
+    row: _Index
+
+
+class InsertTable(_Input):
+    op: Literal["insert_table"]
+    index: _Index | Literal["end"]
+    headers: list[str] | None = None
+    rows: list[list[str]] = Field(min_length=1)
+    border_style: _BorderStyle = "grid"
+    table_align: _TableAlign = "center"
 
 
 class FormatParagraphs(_Formatting):
@@ -349,16 +407,15 @@ class SetPageSetup(_Input):
 
 Operation = Annotated[
     ReplaceText | UpdateParagraph | InsertParagraph | DeleteParagraph | UpdateTableCell | AddTableRow
-    | FormatParagraphs | UpdateStyle | SetPageSetup,
+    | FormatParagraphs | UpdateStyle | SetPageSetup | FormatTable | DeleteTableRow | InsertTable,
     Field(discriminator="op"),
 ]
 _Operations = Annotated[list[Operation], Field(min_length=1, max_length=100)]
 _OPERATION_INPUT = TypeAdapter(_Operations)
 
 
-def _cell_at(table: Table, row: int, col: int) -> _Cell:
-    current = table.rows[row]
-    cells = _row_cells(current, len(table.columns))
+def _cell_at(current: _Row, cols: int, row: int, col: int) -> _Cell:
+    cells = _row_cells(current, cols)
     offset = col - current.grid_cols_before
     if not 0 <= offset < len(cells):
         raise ValueError(f"No cell at row {row}, column {col}.")
@@ -372,13 +429,61 @@ def _check_paragraph_style(document: WordDocument, name: str | None) -> None:
         raise ValueError(f"Invalid paragraph style: {name}")
 
 
+@dataclass
+class _TablePlan:
+    """Projected layout before writing any XML. New rows have no original row object."""
+    columns: int
+    rows: list[_Row | None]
+
+
+def _table_indices(index: int | Literal["all"], count: int) -> range:
+    if index == "all":
+        return range(count)
+    if index >= count:
+        raise ValueError(f"table_index {index} is out of range.")
+    return range(index, index + 1)
+
+
+def _validate_table_edit(
+    table: _TablePlan, index: int,
+    operation: FormatTable | DeleteTableRow | AddTableRow | UpdateTableCell,
+) -> None:
+    rows, cols = table.rows, table.columns
+    if isinstance(operation, FormatTable):
+        if operation.header_row_count > len(rows):
+            raise ValueError(f"Table {index}: header_row_count exceeds the number of rows.")
+        if operation.column_widths_cm is not None and len(operation.column_widths_cm) != cols:
+            raise ValueError(f"Table {index}: column_widths_cm must contain exactly {cols} widths.")
+    elif isinstance(operation, AddTableRow):
+        if len(operation.cells) != cols:
+            raise ValueError(f"Table {index} requires {cols} cells per row.")
+        rows.append(None)
+    elif operation.row >= len(rows):
+        raise ValueError(f"Row {operation.row} out of range for table {index}.")
+    elif isinstance(operation, DeleteTableRow):
+        if len(rows) == 1:
+            raise ValueError(f"Cannot delete the last remaining row of table {index}.")
+        rows.pop(operation.row)
+    else:
+        if operation.col >= cols:
+            raise ValueError(f"Column {operation.col} out of range for table {index}.")
+        current = rows[operation.row]
+        if current is not None:
+            _cell_at(current, cols, operation.row, operation.col)
+
+
 def _validate_operations(
     document: WordDocument, operations: _Operations, paragraphs: list[Paragraph], tables: list[Table],
-) -> None:
+) -> dict[int, int]:
     deleted = set()
     sections = list(document.sections)
     sized = set()
-    row_counts = [len(table.rows) for table in tables]
+    layouts = []
+    if any(isinstance(op, (FormatTable, InsertTable, DeleteTableRow, UpdateTableCell, AddTableRow))
+           for op in operations):
+        layouts = [_TablePlan(len(table.columns), list(table.rows)) for table in tables]
+    anchors: list[int] = []
+    insert_positions = {}
     for number, operation in enumerate(operations):
         if isinstance(operation, ReplaceText):
             continue
@@ -421,20 +526,25 @@ def _validate_operations(
             else:
                 _check_paragraph_style(document, operation.style)
             continue
-        index = operation.table_index
-        if index >= len(tables):
-            raise ValueError(f"Operation {number}: table_index {index} is out of range.")
-        table = tables[index]
-        cols = len(table.columns)
-        if isinstance(operation, AddTableRow):
-            if len(operation.cells) != cols:
-                raise ValueError(f"Table {index} requires {cols} cells per row.")
-            row_counts[index] += 1
-        else:
-            if operation.row >= row_counts[index] or operation.col >= cols:
-                raise ValueError(f"Operation {number}: row or col out of range for table {index}.")
-            if operation.row < len(table.rows):
-                _cell_at(table, operation.row, operation.col)
+        if isinstance(operation, InsertTable):
+            anchor = len(paragraphs) if operation.index == "end" else operation.index
+            if operation.index != "end" and (anchor >= len(paragraphs) or anchor in deleted):
+                raise ValueError(f"Operation {number}: paragraph index {anchor} is out of range or deleted.")
+            rows = _table_values(operation)
+            # Original paragraph anchors stay fixed. Table indices follow document order.
+            preceding_inserts = bisect_right(anchors, anchor)
+            if operation.index == "end":
+                position = len(layouts)
+            else:
+                preceding = paragraphs[anchor]._p.xpath("preceding-sibling::w:tbl")
+                position = len(preceding) + preceding_inserts
+            anchors.insert(preceding_inserts, anchor)
+            layouts.insert(position, _TablePlan(len(rows[0]), [None] * len(rows)))
+            insert_positions[number] = position
+            continue
+        for index in _table_indices(operation.table_index, len(layouts)):
+            _validate_table_edit(layouts[index], index, operation)
+    return insert_positions
 
 
 class _Changes:
@@ -454,11 +564,12 @@ class _Changes:
         self._record({"op": op, **location, "before": before[:200], "after": after[:200]}, 1)
 
     def formatting(
-        self, operation: FormatParagraphs | UpdateStyle | SetPageSetup,
+        self, operation: FormatParagraphs | UpdateStyle | SetPageSetup | FormatTable,
         count: int, **summary: Any,
     ) -> None:
         properties = operation.model_dump(
-            exclude_none=True, exclude={"op", "indices", "style_filter", "style_name", "section_index"},
+            exclude_none=True,
+            exclude={"op", "indices", "style_filter", "style_name", "section_index", "table_index"},
         )
         self._record({"op": operation.op, **summary, "properties": properties}, count)
 
@@ -646,12 +757,138 @@ def _set_page_setup(section: Section, operation: SetPageSetup) -> None:
             setattr(section, f"{side}_margin", Cm(value))
 
 
+def _table_borders(table: Table, style: _BorderStyle) -> None:
+    props = table._tbl.tblPr
+    props.remove_all("w:tblBorders")
+    borders = OxmlElement("w:tblBorders")
+    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        visible = style == "grid" or (style == "three_line" and side in ("top", "bottom"))
+        _border(borders, side, visible)
+    props.insert_element_before(
+        borders, "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
+        "w:tblCaption", "w:tblDescription", "w:tblPrChange",
+    )
+
+
+def _border(parent, side: str, visible: bool) -> None:
+    edge = OxmlElement(f"w:{side}")
+    edge.set(qn("w:val"), "single" if visible else "nil")
+    if visible:
+        edge.set(qn("w:sz"), "4")
+        edge.set(qn("w:color"), "000000")
+    parent.append(edge)
+
+
+def _table_padding(table: Table, points: float) -> None:
+    props = table._tbl.tblPr
+    props.remove_all("w:tblCellMar")
+    margins = OxmlElement("w:tblCellMar")
+    for side in ("top", "left", "bottom", "right"):
+        margin = OxmlElement(f"w:{side}")
+        margin.set(qn("w:type"), "dxa")
+        margin.set(qn("w:w"), str(Pt(points).twips))
+        margins.append(margin)
+    props.insert_element_before(
+        margins, "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange",
+    )
+
+
+def _row_flags(row: _Row, header: bool, options: FormatTable) -> None:
+    if options.repeat_header is None and options.prevent_row_split is None:
+        return
+    props = row._tr.get_or_add_trPr()
+    tail = ("w:tblCellSpacing", "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange")
+    if options.repeat_header is not None:
+        props.remove_all("w:tblHeader")
+        if header and options.repeat_header:
+            props.insert_element_before(OxmlElement("w:tblHeader"), *tail)
+    if options.prevent_row_split is not None:
+        props.remove_all("w:cantSplit")
+        if options.prevent_row_split:
+            props.insert_element_before(OxmlElement("w:cantSplit"), "w:trHeight", "w:tblHeader", *tail)
+
+
+def _cell_appearance(cell: _Cell, header: bool, header_end: bool, options: FormatTable) -> None:
+    props = cell._tc.get_or_add_tcPr()
+    tail = ("w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers",
+            "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange")
+    if options.border_style is not None:
+        # Direct cell borders override table borders, including a previous header rule.
+        props.remove_all("w:tcBorders")
+        if options.border_style == "three_line" and header_end:
+            borders = OxmlElement("w:tcBorders")
+            _border(borders, "bottom", True)
+            props.insert_element_before(borders, "w:shd", "w:noWrap", "w:tcMar", *tail)
+    if header and options.header_shading_hex is not None:
+        props.remove_all("w:shd")
+        shading = OxmlElement("w:shd")
+        shading.set(qn("w:val"), "clear")
+        shading.set(qn("w:fill"), options.header_shading_hex.removeprefix("#").upper())
+        props.insert_element_before(shading, "w:noWrap", "w:tcMar", *tail)
+    if options.vertical_align is not None:
+        cell.vertical_alignment = _VERTICAL_ALIGNMENT[options.vertical_align]
+    if options.cell_padding_pt is not None:
+        props.remove_all("w:tcMar")
+
+
+def _format_table(table: Table, options: FormatTable) -> None:
+    if options.table_align is not None:
+        table.alignment = _TABLE_ALIGNMENT[options.table_align]
+    if options.border_style is not None:
+        _table_borders(table, options.border_style)
+    if options.cell_padding_pt is not None:
+        _table_padding(table, options.cell_padding_pt)
+    widths = options.column_widths_cm
+    if widths is not None:
+        table.autofit = False
+        for column, width in zip(table.columns, widths, strict=True):
+            column.width = Cm(width)
+
+    common = options.model_dump(include={
+        "font_name", "font_size_pt", "color_hex", "line_spacing", "space_before_pt", "space_after_pt",
+    }, exclude_none=True)
+    header_format = _Formatting(**common, align=options.header_align, bold=options.header_bold)
+    body_format = _Formatting(**common, align=options.body_align)
+    for index, row in enumerate(table.rows):
+        header = index < options.header_row_count
+        _row_flags(row, header, options)
+        text_format = header_format if header else body_format
+        # Iterate physical cells once, including vertical continuations. row.cells
+        # repeats merged cells and resolves them back to the first row of the span.
+        col = row.grid_cols_before
+        for tc in row._tr.tc_lst:
+            cell = _Cell(tc, table)
+            if widths is not None:
+                cell.width = Cm(sum(widths[col:col + tc.grid_span]))
+            col += tc.grid_span
+            _cell_appearance(cell, header, index + 1 == options.header_row_count, options)
+            if common or text_format.align is not None or text_format.bold is not None:
+                for paragraph in cell.paragraphs:
+                    _format_paragraph(paragraph, text_format)
+
+
+def _delete_table_row(table: Table, operation: DeleteTableRow, changes: _Changes) -> None:
+    row = table.rows[operation.row]
+    before = " | ".join(cell.text for cell in _row_cells(row, len(table.columns)))
+    # Promote the next cell when removing the start of a vertical merge.
+    for tc in row._tr.tc_lst:
+        if tc.vMerge == "restart":
+            below = tc._tc_below
+            if below is not None and below.vMerge == "continue":
+                below.vMerge = "restart"
+    table._tbl.remove(row._tr)
+    changes.add(
+        operation.op, before, "", table_index=operation.table_index, row=operation.row,
+        rows_remaining=len(table.rows),
+    )
+
+
 def _apply_operations(document: WordDocument, operations: _Operations) -> _Changes:
     paragraphs = document.paragraphs
     tables = document.tables
-    _validate_operations(document, operations, paragraphs, tables)
+    insert_positions = _validate_operations(document, operations, paragraphs, tables)
     changes = _Changes()
-    for operation in operations:
+    for number, operation in enumerate(operations):
         if isinstance(operation, ReplaceText):
             _replace_text(document, operation, changes)
         elif isinstance(operation, FormatParagraphs):
@@ -682,8 +919,33 @@ def _apply_operations(document: WordDocument, operations: _Operations) -> _Chang
             paragraph = paragraphs[operation.index]
             changes.add(operation.op, paragraph.text, "", index=operation.index)
             _remove_paragraph(paragraph)
+        elif isinstance(operation, InsertTable):
+            table = _add_table(document, operation)
+            if operation.index != "end":
+                paragraphs[operation.index]._p.addprevious(table._tbl)
+            index = insert_positions[number]
+            tables.insert(index, table)
+            _format_table(table, FormatTable(
+                op="format_table", table_index=index, header_row_count=int(operation.headers is not None),
+                border_style=operation.border_style, table_align=operation.table_align,
+            ))
+            changes.add(
+                operation.op, "", " | ".join(operation.headers or operation.rows[0]),
+                index=operation.index, table_index=index, rows=len(table.rows), cols=len(table.columns),
+                properties={"border_style": operation.border_style, "table_align": operation.table_align},
+            )
+        elif isinstance(operation, DeleteTableRow):
+            _delete_table_row(tables[operation.table_index], operation, changes)
+        elif isinstance(operation, FormatTable):
+            for index in _table_indices(operation.table_index, len(tables)):
+                table = tables[index]
+                _format_table(table, operation)
+                changes.formatting(
+                    operation, 1, table_index=index, rows=len(table.rows), cols=len(table.columns),
+                )
         elif isinstance(operation, UpdateTableCell):
-            cell = _cell_at(tables[operation.table_index], operation.row, operation.col)
+            table = tables[operation.table_index]
+            cell = _cell_at(table.rows[operation.row], len(table.columns), operation.row, operation.col)
             changes.add(
                 operation.op, cell.text, operation.text,
                 table_index=operation.table_index, row=operation.row, col=operation.col,
@@ -711,7 +973,7 @@ def edit_docx(
     confirm: bool = False,
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Preview up to 100 Word edits against original zero-based indices. Repeat with confirm=true to save."""
+    """Preview up to 100 Word edits by original paragraph and current table/row indices. Confirm to save."""
     if not isinstance(confirm, bool) or not isinstance(overwrite, bool):
         raise ValueError("confirm and overwrite must be booleans.")
     source = _docx_path(file_path, writable=output_path is None)
@@ -780,19 +1042,28 @@ _Blocks = Annotated[list[Block], Field(min_length=1)]
 _BLOCK_INPUT = TypeAdapter(_Blocks)
 
 
-def _add_table(document: WordDocument, block: TableBlock) -> None:
+def _table_values(block: TableBlock | InsertTable) -> list[list[str]]:
     rows = block.rows if block.headers is None else [block.headers, *block.rows]
     if not rows or not 1 <= len(rows[0]) <= 63:
         raise ValueError("A table needs at least one row and 1 to 63 columns.")
     columns = len(rows[0])
     if any(len(row) != columns for row in rows):
         raise ValueError("Table headers and rows must have the same number of columns.")
-    table = document.add_table(rows=len(rows), cols=columns, style="Table Grid")
+    return rows
+
+
+def _add_table(document: WordDocument, block: TableBlock | InsertTable) -> Table:
+    rows = _table_values(block)
+    # An existing document may have no built-in Table Grid style. InsertTable
+    # sets explicit borders, while create_docx keeps its original style.
+    style = "Table Grid" if isinstance(block, TableBlock) else None
+    table = document.add_table(rows=len(rows), cols=len(rows[0]), style=style)
     for index, (row, values) in enumerate(zip(table.rows, rows, strict=True)):
         for cell, value in zip(row.cells, values, strict=True):
             run = cell.paragraphs[0].add_run(value)
             if index == 0 and block.headers is not None:
                 run.bold = True
+    return table
 
 
 def _add_picture(document: WordDocument, block: ImageBlock) -> None:
@@ -858,7 +1129,8 @@ def register_docx_tools(mcp: FastMCP) -> None:
     mcp.tool(description="Read indexed Word paragraphs, tables and optional section headers/footers")(read_docx)
     mcp.tool(
         description=(
-            "Preview Word edits by original zero-based indices, then repeat with confirm=true. "
+            "Preview Word edits, including table formatting, insertion and row deletion. "
+            "Use original paragraph indices and current table/row indices. Repeat with confirm=true. "
             "Omit output_path for in-place edits or supply a writable .docx copy."
         )
     )(edit_docx)

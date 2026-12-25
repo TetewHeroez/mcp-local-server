@@ -152,6 +152,51 @@ Paragraph operations use the original indices throughout a call. `insert_paragra
 
 `replace_text` matches literal text within a paragraph, including across styled runs. The replacement inherits the first matching run's formatting. Matching defaults to case-sensitive, all occurrences and tables included. Set `case_sensitive=false`, `replace_all=false`, `include_tables=false` or `include_headers_footers=true` to adjust scope.
 
+### Academic tables
+
+Use `read_docx` to identify body tables and paragraph anchors. Paragraph indices stay tied to the original document. **Table and row indices follow the current document order after each operation.** Deleting row 1 moves the following row to index 1. Inserting a table before the first table makes the new table index 0. The server checks the projected layout of the entire batch before applying any edits in memory.
+
+This preview inserts a table before paragraph 2 and then formats it. It assumes the document has no tables before that paragraph. Review `changes` and repeat with `confirm=true` to save.
+
+```json
+{
+  "file_path": "thesis.docx",
+  "operations": [
+    {
+      "op": "insert_table", "index": 2,
+      "headers": ["Variable", "Mean", "SD"],
+      "rows": [["Study hours", "4.2", "0.8"], ["Test score", "82", "6"]],
+      "border_style": "three_line", "table_align": "center"
+    },
+    {
+      "op": "format_table", "table_index": 0,
+      "font_name": "Times New Roman", "font_size_pt": 11, "color_hex": "000000",
+      "line_spacing": 1, "space_before_pt": 0, "space_after_pt": 0,
+      "column_widths_cm": [7, 3, 3], "cell_padding_pt": 3,
+      "header_row_count": 1, "header_bold": true, "header_shading_hex": "#E6E6E6",
+      "repeat_header": true, "prevent_row_split": true,
+      "header_align": "center", "body_align": "left", "vertical_align": "center"
+    }
+  ],
+  "confirm": false
+}
+```
+
+- `insert_table` accepts an original paragraph `index` or `"end"`, optional `headers` and at least one data row in `rows`. Every row and the headers must have the same 1–63 columns. The defaults are `border_style="grid"` and `table_align="center"`. Without headers the first row is data.
+- `delete_table_row` takes a zero-based `table_index` and `row`. For example, `{"op":"delete_table_row","table_index":0,"row":1}` removes the second row. The last remaining row is protected.
+- `format_table` takes a zero-based `table_index` or `"all"` for every top-level body table. The preview lists each target with its dimensions and requested properties. Omitted or null formatting options preserve existing values. For `"all"`, header counts and width lists must fit every target.
+
+| Formatting options | Values and effects |
+| --- | --- |
+| `table_align`, `border_style` | Align the table `left`, `center` or `right`. Use `grid` for all borders, `none` to clear them, or `three_line` for the top edge, a rule below the last header row and the bottom edge. |
+| `column_widths_cm` | One width per grid column, 0.5–25 cm. Disables autofit. A merged cell spans the sum of its column widths. |
+| `header_row_count`, `repeat_header`, `prevent_row_split` | The first 0–5 rows form the header (default 1). Use 0 for a table without headers. Set the flags to `true` to repeat header rows across pages or keep each row together, and `false` to clear them. |
+| `header_shading_hex`, `header_bold` | Set a six-digit RGB header fill and enable or disable bold on header runs. |
+| `font_name`, `font_size_pt`, `color_hex` | Apply an explicit font, 6–72 pt and RGB text color to existing cell runs. Both hex fields accept an optional leading `#`. |
+| `line_spacing`, `space_before_pt`, `space_after_pt` | Line multiplier 0.5–4 and paragraph spacing 0–72 pt on each side. |
+| `header_align`, `body_align`, `vertical_align` | Paragraphs accept `left`, `center`, `right` or `justify`. Cells accept `top`, `center` or `bottom`. |
+| `cell_padding_pt` | Set all four cell margins to 0–24 pt. |
+
 ### Academic formatting
 
 `read_docx` returns paragraph style names in `available_styles`. Each paragraph's `align` reflects direct formatting first, then its style and base styles. It is `null` when no supported alignment is defined. The first section's `page_setup` includes `page_width_cm`, `page_height_cm`, `orientation` and all four `margin_*_cm` values. `paper_size` is `A4`, `Letter` or `null` for other dimensions.
@@ -319,7 +364,7 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
 | `read_docx` | Reads indexed paragraphs, alignment, styles, page layout, tables and optional section text |
-| `edit_docx` | Previews or confirms Word content, paragraph formatting, style and page layout edits |
+| `edit_docx` | Previews or confirms edits to Word text, tables, styles and page layout |
 | `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 | `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
 | `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |

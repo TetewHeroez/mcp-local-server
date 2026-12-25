@@ -9,6 +9,7 @@ from docx import Document
 from docx.document import Document as WordDocument
 from docx.enum.section import WD_ORIENT
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches
@@ -473,6 +474,296 @@ class DocxToolsTests(unittest.TestCase):
         self.assertTrue(first["indices_truncated"])
         self.assertEqual(second["indices"], [2, 3])
         self.assertFalse(second["indices_truncated"])
+
+    def test_format_all_tables_previews_then_preserves_cell_content_and_font_slots(self) -> None:
+        doc = Document()
+        for label in ("First", "Second"):
+            table = doc.add_table(rows=4, cols=2)
+            for i, row in enumerate(table.rows):
+                for j, cell in enumerate(row.cells):
+                    paragraph = cell.paragraphs[0]
+                    for value in (label, f" {i}-{j}"):
+                        run = paragraph.add_run(value)
+                        run.italic = True
+                        _seed_theme_fonts(run)
+                    cell.add_paragraph("Extra")
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operation = {
+            "op": "format_table", "table_index": "all", "table_align": "center",
+            "border_style": "three_line", "header_row_count": 2, "column_widths_cm": [3, 5.5],
+            "repeat_header": True, "prevent_row_split": True, "header_shading_hex": "#D9e1F2",
+            "font_name": "Times New Roman", "font_size_pt": 11, "color_hex": "123456",
+            "line_spacing": 1, "space_before_pt": 0, "space_after_pt": 3,
+            "header_bold": True, "header_align": "center", "body_align": "justify",
+            "vertical_align": "center", "cell_padding_pt": 4.5,
+        }
+        with patch.object(WordDocument, "save") as save:
+            preview = edit_docx(str(self.source), [operation])
+            save.assert_not_called()
+        self.assertFalse(preview["confirmed"])
+        self.assertFalse(preview["applied"])
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual([c["table_index"] for c in preview["changes"]], [0, 1])
+        for change in preview["changes"]:
+            self.assertEqual(change["properties"]["font_name"], "Times New Roman")
+            self.assertEqual(change["properties"]["space_before_pt"], 0)
+
+        with patch("os.replace", wraps=os.replace) as replace:
+            result = edit_docx(str(self.source), [operation], confirm=True)
+        replace.assert_called_once()
+        self.assertEqual(Path(replace.call_args.args[1]), self.source)
+        self.assertEqual(result["changes"], preview["changes"])
+        for label, table in zip(("First", "Second"), Document(str(self.source)).tables, strict=True):
+            self.assertEqual(table.alignment, WD_TABLE_ALIGNMENT.CENTER)
+            self.assertFalse(table.autofit)
+            padding = table._tbl.tblPr.find(qn("w:tblCellMar"))
+            for side in ("top", "bottom", "left", "right"):
+                edge = padding.find(qn(f"w:{side}"))
+                self.assertEqual(edge.get(qn("w:w")), "90")
+                self.assertEqual(edge.get(qn("w:type")), "dxa")
+            self.assert_table_borders(table, {"top", "bottom"})
+            for i, row in enumerate(table.rows):
+                header = i < 2
+                tr_pr = row._tr.trPr
+                self.assertEqual(tr_pr.find(qn("w:tblHeader")) is not None, header)
+                self.assertIsNotNone(tr_pr.find(qn("w:cantSplit")))
+                for j, cell in enumerate(row.cells):
+                    self.assertEqual(cell.text, f"{label} {i}-{j}\nExtra")
+                    self.assertEqual(cell.vertical_alignment, WD_CELL_VERTICAL_ALIGNMENT.CENTER)
+                    width = (3, 5.5)[j]
+                    self.assertAlmostEqual(table.columns[j].width.cm, width, delta=0.01)
+                    self.assertAlmostEqual(cell.width.cm, width, delta=0.01)
+                    shading = cell._tc.tcPr.find(qn("w:shd"))
+                    if header:
+                        self.assertEqual(shading.get(qn("w:fill")), "D9E1F2")
+                    else:
+                        self.assertIsNone(shading)
+                    self.assert_header_rule(cell, i == 1)
+                    self.assertTrue(cell.paragraphs[0].runs[0].italic)
+                    for paragraph in cell.paragraphs:
+                        align = WD_ALIGN_PARAGRAPH.CENTER if header else WD_ALIGN_PARAGRAPH.JUSTIFY
+                        self.assertEqual(paragraph.alignment, align)
+                        fmt = paragraph.paragraph_format
+                        self.assertAlmostEqual(fmt.line_spacing, 1.0)
+                        self.assertEqual(fmt.space_before.pt, 0)
+                        self.assertEqual(fmt.space_after.pt, 3)
+                        for run in paragraph.runs:
+                            self.assert_explicit_font(run, "Times New Roman")
+                            self.assertEqual(run.font.size.pt, 11)
+                            self.assertEqual(str(run.font.color.rgb), "123456")
+                            self.assertIs(run.bold, True if header else None)
+
+    def assert_table_borders(self, table, visible: set[str]) -> None:
+        borders = table._tbl.tblPr.find(qn("w:tblBorders"))
+        self.assertIsNotNone(borders)
+        for side in ("top", "bottom", "left", "right", "insideH", "insideV"):
+            edge = borders.find(qn(f"w:{side}"))
+            self.assertIsNotNone(edge, side)
+            if side in visible:
+                self.assertEqual(edge.get(qn("w:val")), "single")
+            else:
+                self.assertIn(edge.get(qn("w:val")), {"nil", "none"})
+
+    def assert_header_rule(self, cell, visible: bool) -> None:
+        bottom = cell._tc.tcPr.find(f"{qn('w:tcBorders')}/{qn('w:bottom')}")
+        value = None if bottom is None else bottom.get(qn("w:val"))
+        if visible:
+            self.assertEqual(value, "single")
+        else:
+            self.assertIn(value, {None, "nil", "none"})
+
+    def test_format_single_table_replaces_previous_borders_and_clears_row_flags(self) -> None:
+        doc = Document()
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "Untouched"
+        doc.add_table(rows=3, cols=2)
+        doc.save(str(self.source))
+        options = {"op": "format_table", "table_index": 1}
+        edit_docx(str(self.source), [
+            {**options, "border_style": "three_line", "repeat_header": True,
+             "prevent_row_split": True, "header_row_count": 2, "header_shading_hex": "ABCDEF"},
+            {**options, "border_style": "grid", "repeat_header": False, "prevent_row_split": False},
+        ], confirm=True)
+        untouched, grid = Document(str(self.source)).tables
+        self.assertIsNone(untouched._tbl.tblPr.find(qn("w:tblBorders")))
+        self.assertEqual(untouched.cell(0, 0).text, "Untouched")
+        self.assert_table_borders(grid, {"top", "bottom", "left", "right", "insideH", "insideV"})
+        self.assertIsNone(grid._tbl.find(".//" + qn("w:tblHeader")))
+        self.assertIsNone(grid._tbl.find(".//" + qn("w:cantSplit")))
+        for row in grid.rows:
+            for cell in row.cells:
+                self.assert_header_rule(cell, False)
+        edit_docx(str(self.source), [{**options, "border_style": "none"}], confirm=True)
+        self.assert_table_borders(Document(str(self.source)).tables[1], set())
+
+    def test_zero_header_keeps_body_emphasis_and_uses_merged_width(self) -> None:
+        doc = Document()
+        table = doc.add_table(rows=2, cols=3)
+        title = table.cell(0, 0).merge(table.cell(0, 1))
+        title.paragraphs[0].add_run("Spanning").bold = True
+        doc.save(str(self.source))
+        operation = {
+            "op": "format_table", "table_index": 0, "column_widths_cm": [2.5, 3, 4],
+            "border_style": "three_line", "header_row_count": 0, "header_shading_hex": "FFFFFF",
+            "repeat_header": True, "header_bold": False, "body_align": "right", "cell_padding_pt": 0,
+        }
+        edit_docx(str(self.source), [operation], confirm=True)
+        table = Document(str(self.source)).tables[0]
+        self.assertIsNone(table._tbl.find(".//" + qn("w:tblHeader")))
+        self.assertIsNone(table._tbl.find(".//" + qn("w:shd")))
+        title = table.cell(0, 0)
+        self.assert_header_rule(title, False)
+        self.assertEqual(title.text, "Spanning")
+        self.assertAlmostEqual(title.width.cm, 5.5, delta=0.01)
+        self.assertAlmostEqual(table.cell(0, 2).width.cm, 4, delta=0.01)
+        self.assertEqual(title.paragraphs[0].alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        self.assertTrue(title.paragraphs[0].runs[0].bold)
+
+    def test_delete_row_then_update_and_append_use_current_row_indices(self) -> None:
+        doc = Document()
+        table = doc.add_table(rows=3, cols=2)
+        for i, row in enumerate(table.rows):
+            row.cells[0].text = f"row {i}"
+            row.cells[1].text = str(i)
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operations = [
+            {"op": "delete_table_row", "table_index": 0, "row": 1},
+            {"op": "update_table_cell", "table_index": 0, "row": 1, "col": 1, "text": "Updated"},
+            {"op": "add_table_row", "table_index": 0, "cells": ["New", "3"]},
+        ]
+        preview = edit_docx(str(self.source), operations, str(self.target))
+        self.assertFalse(self.target.exists())
+        deletion = preview["changes"][0]
+        self.assertEqual(deletion["table_index"], 0)
+        self.assertEqual(deletion["row"], 1)
+        self.assertIn("row 1", deletion["before"])
+
+        edit_docx(str(self.source), operations, str(self.target), confirm=True)
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(read_docx(str(self.target))["tables"][0]["data"], [
+            ["row 0", "0"], ["row 2", "Updated"], ["New", "3"],
+        ])
+
+    def test_delete_top_row_of_vertical_merge_keeps_remaining_cells_addressable(self) -> None:
+        doc = Document()
+        table = doc.add_table(rows=3, cols=2)
+        table.cell(0, 0).merge(table.cell(2, 0)).text = "Merged"
+        table.cell(1, 1).text = "Keep"
+        doc.save(str(self.source))
+        edit_docx(str(self.source), [
+            {"op": "delete_table_row", "table_index": 0, "row": 0},
+            {"op": "update_table_cell", "table_index": 0, "row": 0, "col": 0, "text": "New"},
+        ], confirm=True)
+        table = Document(str(self.source)).tables[0]
+        self.assertEqual(len(table.rows), 2)
+        self.assertEqual(table.cell(0, 1).text, "Keep")
+        self.assertEqual(table.cell(0, 0).text, "New")
+        self.assertEqual(table.cell(1, 0).text, "New")
+
+    def test_rejects_invalid_row_deletions_including_last_remaining_row(self) -> None:
+        doc = Document()
+        doc.add_table(rows=2, cols=1)
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        delete = {"op": "delete_table_row", "table_index": 0, "row": 0}
+        for operations in (
+            [{**delete, "row": -1}], [{**delete, "row": 2}],
+            [{**delete, "table_index": 1}], [delete, delete],
+            [delete, {"op": "update_table_cell", "table_index": 0, "row": 1, "col": 0, "text": "X"}],
+        ):
+            with self.subTest(operations=operations), self.assertRaises(ValueError):
+                edit_docx(str(self.source), operations, confirm=True)
+        self.assertEqual(self.source.read_bytes(), original)
+        doc = Document()
+        doc.add_table(rows=1, cols=2)
+        doc.save(str(self.source))
+        with self.assertRaisesRegex(ValueError, "last|only|one|single|1 row"):
+            edit_docx(str(self.source), [delete])
+
+    def test_insert_before_original_paragraph_and_end_then_format_by_document_order(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Start")
+        doc.add_paragraph("Anchor")
+        doc.add_table(rows=1, cols=1).cell(0, 0).text = "Existing"
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        operations = [
+            {"op": "insert_paragraph", "index": 1, "text": "Caption"},
+            {"op": "insert_table", "index": 1, "headers": ["Item", "Score"],
+             "rows": [["A", "1"], ["B", "2"]], "border_style": "three_line", "table_align": "right"},
+            {"op": "format_table", "table_index": 0, "column_widths_cm": [4, 3], "header_bold": True},
+            {"op": "insert_table", "index": "end", "rows": [["Last"]]},
+        ]
+        preview = edit_docx(str(self.source), operations)
+        self.assertFalse(preview["applied"])
+        self.assertEqual(self.source.read_bytes(), original)
+        inserted = [item for item in preview["changes"] if item["op"] == "insert_table"]
+        self.assertEqual([(item["table_index"], item["rows"]) for item in inserted], [(0, 3), (2, 1)])
+        edit_docx(str(self.source), operations, confirm=True)
+        updated = Document(str(self.source))
+        order = [
+            block.text if hasattr(block, "text") else block.cell(0, 0).text
+            for block in updated.iter_inner_content()
+        ]
+        self.assertEqual(order, ["Start", "Caption", "Item", "Anchor", "Existing", "Last"])
+        first, existing, last = updated.tables
+        self.assertEqual(first.alignment, WD_TABLE_ALIGNMENT.RIGHT)
+        self.assert_table_borders(first, {"top", "bottom"})
+        self.assert_header_rule(first.cell(0, 0), True)
+        self.assertEqual(first.cell(2, 1).text, "2")
+        self.assertAlmostEqual(first.cell(1, 0).width.cm, 4, delta=0.01)
+        self.assertIsNone(existing.alignment)
+        self.assertEqual(last.alignment, WD_TABLE_ALIGNMENT.CENTER)
+        self.assert_table_borders(last, {"top", "bottom", "left", "right", "insideH", "insideV"})
+
+    def test_validation_precedes_simulation_for_all_table_targets_and_inserted_rows(self) -> None:
+        doc = Document()
+        doc.add_paragraph("Keep")
+        doc.add_table(rows=2, cols=2)
+        doc.add_table(rows=1, cols=1)
+        doc.add_table(rows=6, cols=2)
+        doc.save(str(self.source))
+        original = self.source.read_bytes()
+        valid = {"op": "update_paragraph", "index": 0, "text": "Changed"}
+        fmt = {"op": "format_table", "table_index": 0}
+        insert = {"op": "insert_table", "index": "end", "rows": [["A", "B"]]}
+        invalid = [
+            {**insert, "index": 1}, {**insert, "headers": ["A"]},
+            {**insert, "rows": []}, {**insert, "rows": [[]]},
+            {**insert, "rows": [["one"], ["two", "three"]]},
+            {**fmt, "table_index": -1}, {**fmt, "table_index": 3},
+            {**fmt, "table_index": 2, "header_row_count": 6},
+            {**fmt, "column_widths_cm": [2]}, {**fmt, "column_widths_cm": [2, 0.49]},
+            {**fmt, "column_widths_cm": [2, 25.1]},
+            {**fmt, "table_index": "all", "column_widths_cm": [2, 2]},
+            {**fmt, "header_shading_hex": "#XXXXXX"}, {**fmt, "color_hex": "12345"},
+            {**fmt, "header_align": "bad"}, {**fmt, "font_name": " "},
+            {**fmt, "header_row_count": -1}, {**fmt, "header_row_count": 3},
+            {**fmt, "table_index": "all", "header_row_count": 2},
+            {**fmt, "border_style": "double"}, {**fmt, "table_align": "justify"},
+            {**fmt, "body_align": "top"}, {**fmt, "vertical_align": "right"},
+        ]
+        for field, low, high in (
+            ("font_size_pt", 6, 72), ("line_spacing", 0.5, 4),
+            ("space_before_pt", 0, 72), ("space_after_pt", 0, 72), ("cell_padding_pt", 0, 24),
+        ):
+            invalid.extend(({**fmt, field: low - 0.1}, {**fmt, field: high + 0.1}))
+        with patch.object(docx_tools, "_update_paragraph") as update:
+            for operation in invalid:
+                with self.subTest(operation=operation), self.assertRaises(ValueError):
+                    edit_docx(str(self.source), [valid, operation], confirm=True)
+            with self.assertRaises(ValueError):
+                edit_docx(str(self.source), [
+                    valid, insert, {**fmt, "table_index": 3, "column_widths_cm": [3]},
+                ], confirm=True)
+            with self.assertRaises(ValueError):
+                edit_docx(str(self.source), [
+                    valid, {"op": "delete_table_row", "table_index": 0, "row": 1},
+                    {**fmt, "header_row_count": 2},
+                ], confirm=True)
+            update.assert_not_called()
+        self.assertEqual(self.source.read_bytes(), original)
 
     def test_bad_formatting_is_rejected_before_any_operation_runs(self) -> None:
         doc = Document()
