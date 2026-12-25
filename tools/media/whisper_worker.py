@@ -11,7 +11,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
@@ -238,7 +238,7 @@ class WhisperWorkerManager:
         try:
             process = subprocess.Popen(
                 self.command,
-                cwd=Path(__file__).resolve().parents[1],
+                cwd=Path(__file__).resolve().parents[2],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -338,7 +338,7 @@ class WhisperWorkerManager:
         if process is None:
             return
         try:
-            from tools.jobs import terminate_process_tree_by_pid
+            from tools.system.jobs import terminate_process_tree_by_pid
 
             terminate_process_tree_by_pid(process.pid)
             if process.poll() is None:
@@ -457,7 +457,7 @@ def _worker_main() -> None:
         while True:
             time.sleep(1)
             if not psutil.pid_exists(parent_pid):
-                from tools.jobs import terminate_process_tree_by_pid
+                from tools.system.jobs import terminate_process_tree_by_pid
 
                 terminate_process_tree_by_pid(os.getpid())
                 os._exit(0)

@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 
 from config import get_allowed_dirs
 from security import ensure_not_git_metadata, ensure_not_sensitive, resolve_safe_path
-from tools.jobs import JobContext, get_job_manager, terminate_process_tree_by_pid, track_worker
+from tools.system.jobs import JobContext, get_job_manager, terminate_process_tree_by_pid, track_worker
 
 NodeTool = Literal["npx", "npm", "pnpm"]
 

@@ -8,7 +8,7 @@ import psutil
 from fastmcp import FastMCP
 
 from config import get_allowed_dirs
-from tools.pdf import _OCR_WORKER
+from tools.pdf.reader import _OCR_WORKER
 
 
 def _megabytes(value: int) -> float:

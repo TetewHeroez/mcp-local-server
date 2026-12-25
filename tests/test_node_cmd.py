@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tools import node_cmd
+from tools.system import node_cmd
 
 
 class NodeCmdTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class NodeCmdTests(unittest.TestCase):
         self.ro_dir.mkdir()
 
         self.patches = [
-            patch("tools.node_cmd.get_allowed_dirs", return_value=[self.root]),
+            patch("tools.system.node_cmd.get_allowed_dirs", return_value=[self.root]),
             patch("security.get_allowed_dirs", return_value=[self.root]),
             patch("security.is_path_read_only", side_effect=self._is_read_only),
         ]
@@ -215,7 +215,7 @@ class NodeCmdTests(unittest.TestCase):
                 return str(fake_root / "npx.cmd")
             return None
 
-        with patch("tools.node_cmd.shutil.which", side_effect=fake_which):
+        with patch("tools.system.node_cmd.shutil.which", side_effect=fake_which):
             npm_cmd = node_cmd._resolve_node_command("npm", ["install", "zod"])
             npx_cmd = node_cmd._resolve_node_command("npx", ["tsc", "--noEmit"])
 
@@ -241,15 +241,15 @@ class NodeCmdTests(unittest.TestCase):
                 return str(fake_global / "pnpm.cmd")
             return None
 
-        with patch("tools.node_cmd.shutil.which", side_effect=fake_which):
+        with patch("tools.system.node_cmd.shutil.which", side_effect=fake_which):
             cmd = node_cmd._resolve_node_command("pnpm", ["add", "zod"])
 
         self.assertEqual(cmd, [str(node_exe.resolve()), str(pnpm_mjs.resolve()), "add", "zod"])
 
     def test_confirm_false_returns_preview_without_spawning(self) -> None:
         with (
-            patch("tools.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
-            patch("tools.node_cmd.subprocess.Popen") as popen_mock,
+            patch("tools.system.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
+            patch("tools.system.node_cmd.subprocess.Popen") as popen_mock,
         ):
             result = node_cmd._run_node_cmd_sync(
                 str(self.rw_dir),
@@ -294,8 +294,8 @@ class NodeCmdTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, secret_env, clear=True),
-            patch("tools.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
-            patch("tools.node_cmd.subprocess.Popen", return_value=fake_process) as popen_mock,
+            patch("tools.system.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
+            patch("tools.system.node_cmd.subprocess.Popen", return_value=fake_process) as popen_mock,
         ):
             result = asyncio.run(
                 node_cmd.run_node_cmd(
@@ -339,9 +339,9 @@ class NodeCmdTests(unittest.TestCase):
         ]
 
         with (
-            patch("tools.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
-            patch("tools.node_cmd.subprocess.Popen", return_value=fake_process),
-            patch("tools.node_cmd.terminate_process_tree_by_pid") as terminate_mock,
+            patch("tools.system.node_cmd._resolve_node_command", side_effect=self._fake_node_resolution),
+            patch("tools.system.node_cmd.subprocess.Popen", return_value=fake_process),
+            patch("tools.system.node_cmd.terminate_process_tree_by_pid") as terminate_mock,
         ):
             result = node_cmd._run_node_cmd_sync(
                 str(self.rw_dir),

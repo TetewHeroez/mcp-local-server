@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 
 from config import MAX_SEARCH_FILE_BYTES, SKIP_DIRS, get_allowed_dirs
 from security import ensure_not_sensitive, read_text_file, resolve_safe_path
-from tools.safe_io import atomic_output, checked_path
+from tools.shared.safe_io import atomic_output, checked_path
 
 
 def search_files(

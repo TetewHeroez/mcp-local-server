@@ -6,8 +6,8 @@ from unittest.mock import patch
 from PIL import Image
 from pypdf import PdfWriter
 
-from tools.images import inspect_image, optimize_image
-from tools.pdf import render_pdf_page
+from tools.media.images import inspect_image, optimize_image
+from tools.pdf.reader import render_pdf_page
 
 
 class MediaTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class MediaTests(unittest.TestCase):
     def test_render_pdf_ranges_and_list_at_clamped_dpi(self) -> None:
         source = self._write_pdf()
         out = self.root / "renders"
-        with patch("tools.pdf._OCR_WORKER.run") as worker:
+        with patch("tools.pdf.reader._OCR_WORKER.run") as worker:
             result = render_pdf_page(source, "1,3-4", str(out), dpi=10)
             worker.assert_not_called()
         self.assertEqual(result["dpi"], 72)
@@ -121,7 +121,7 @@ class MediaTests(unittest.TestCase):
         ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 optimize_image(str(source), **options)
-        with patch("tools.images._MAX_PIXELS", 100), self.assertRaises(ValueError):
+        with patch("tools.media.images._MAX_PIXELS", 100), self.assertRaises(ValueError):
             inspect_image(str(source))
         result = optimize_image(str(source), format="WEBP", max_width=25)
         self.assertEqual(Path(result["output_path"]), self.root / "photo_optimized.webp")

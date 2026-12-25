@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import git_tools
+from tools.git import repository as git_tools
 
 
 class GitCommitTests(unittest.TestCase):
@@ -13,9 +13,9 @@ class GitCommitTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.repo = self.root / "repository"
         self.repo.mkdir()
-        self.enterContext(patch("tools.git_tools.get_allowed_dirs", return_value=[self.root]))
+        self.enterContext(patch("tools.git.repository.get_allowed_dirs", return_value=[self.root]))
         self.enterContext(patch("security.get_allowed_dirs", return_value=[self.root]))
-        self.enterContext(patch("tools.git_tools.is_path_read_only", return_value=False))
+        self.enterContext(patch("tools.git.repository.is_path_read_only", return_value=False))
         self.enterContext(patch("security.is_path_read_only", return_value=False))
         self.git("init", "-q")
         self.git("config", "user.name", "Test User")
@@ -96,7 +96,7 @@ class GitCommitTests(unittest.TestCase):
         self.tracked.write_text("modified", encoding="utf-8")
         with self.assertRaises(git_tools.GitCommandError):
             git_tools.git_commit(str(self.repo), "Edit", paths=[self.tracked.name], confirm=True)
-        with patch("tools.git_tools.is_path_read_only", side_effect=lambda path: path == self.repo / ".git"):
+        with patch("tools.git.repository.is_path_read_only", side_effect=lambda path: path == self.repo / ".git"):
             with self.assertRaises(PermissionError):
                 git_tools.git_commit(str(self.repo), "Edit", all_changes=True, confirm=True)
         self.assertEqual(self.git("diff", "--cached", "--name-only"), "other.txt")

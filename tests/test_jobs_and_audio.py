@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 import psutil
 
-from tools import audio, register_tools
-from tools.jobs import JobContext, JobManager
-from tools.whisper_worker import WhisperWorkerError, WhisperWorkerManager, make_whisper_profile
+from tools import register_tools
+from tools.media import audio
+from tools.media.whisper_worker import WhisperWorkerError, WhisperWorkerManager, make_whisper_profile
+from tools.system.jobs import JobContext, JobManager
 
 
 class ToolRegistry:
@@ -180,7 +181,7 @@ class JobsAndAudioTests(unittest.TestCase):
             root = Path(temporary_directory).resolve()
             sample = root / "clip.wav"
             sample.write_bytes(b"RIFFdata")
-            with patch("tools.audio.resolve_safe_path", return_value=sample):
+            with patch("tools.media.audio.resolve_safe_path", return_value=sample):
                 with self.assertRaises(ValueError):
                     audio.transcribe_audio(str(sample), model="invalid-model")
                 with self.assertRaises(ValueError):
@@ -219,13 +220,13 @@ class JobsAndAudioTests(unittest.TestCase):
                 command=[sys.executable, "-u", str(worker_script)],
             )
             with (
-                patch("tools.audio.resolve_safe_path", return_value=sample),
-                patch("tools.audio.get_job_manager", return_value=manager),
-                patch("tools.audio._WHISPER_WORKER", fake_worker),
-                patch("tools.audio.TRANSCRIBE_CACHE_DIR", cache_root),
-                patch("tools.audio.WHISPER_DEVICE", "cpu"),
-                patch("tools.audio.WHISPER_COMPUTE_TYPE", "auto"),
-                patch("tools.audio.resolve_internal_dir", return_value=cache_root),
+                patch("tools.media.audio.resolve_safe_path", return_value=sample),
+                patch("tools.media.audio.get_job_manager", return_value=manager),
+                patch("tools.media.audio._WHISPER_WORKER", fake_worker),
+                patch("tools.media.audio.TRANSCRIBE_CACHE_DIR", cache_root),
+                patch("tools.media.audio.WHISPER_DEVICE", "cpu"),
+                patch("tools.media.audio.WHISPER_COMPUTE_TYPE", "auto"),
+                patch("tools.media.audio.resolve_internal_dir", return_value=cache_root),
             ):
                 queued = audio.transcribe_audio(
                     str(sample),

@@ -31,7 +31,7 @@ from docx.text.run import Run
 from fastmcp import FastMCP
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
-from tools.safe_io import atomic_output, check_output, checked_path
+from tools.shared.safe_io import atomic_output, check_output, checked_path
 
 _MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 _MAX_ENTRIES = 2000

@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import h11
 from fastmcp import FastMCP
 
-from tools.safe_io import atomic_output, check_output, checked_path
+from tools.shared.safe_io import atomic_output, check_output, checked_path
 
 _FETCH_LIMIT = 5 * 1024 * 1024
 _REDIRECTS = {301, 302, 303, 307, 308}

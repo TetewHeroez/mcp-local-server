@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import pdf, register_tools
+from tools import register_tools
+from tools.pdf import reader as pdf
 
 
 class ToolRegistry:
@@ -161,7 +162,7 @@ class OcrCacheTests(unittest.TestCase):
             with (
                 patch.object(pdf, "_OCR_CACHE_LAST_CLEANUP", time.monotonic()),
                 patch.object(pdf, "_OCR_CACHE_WRITES_SINCE_CLEANUP", 0),
-                patch("tools.pdf._cleanup_ocr_cache_locked") as cleanup_mock,
+                patch("tools.pdf.reader._cleanup_ocr_cache_locked") as cleanup_mock,
             ):
                 warnings: list[str] = []
                 pdf._write_cached_text(cache_dir / "first.json", "hello", warnings)
@@ -176,7 +177,7 @@ class OcrCacheTests(unittest.TestCase):
             now = time.time()
             old_entry = self._make_entry(cache_dir, "old.json", 200, 10 * 86400, now)
             new_entry = self._make_entry(cache_dir, "new.json", 200, 1 * 86400, now)
-            with patch("tools.pdf._get_cache_directory", return_value=cache_dir):
+            with patch("tools.pdf.reader._get_cache_directory", return_value=cache_dir):
                 dry = pdf.clear_ocr_cache(max_age_days=5, dry_run=True)
                 self.assertTrue(dry["dry_run"])
                 self.assertEqual(dry["deleted_files"], 1)

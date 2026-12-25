@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from security import reject_sensitive_descendants, resolve_safe_path
-from tools import git_tools
+from tools.git import repository as git_tools
 
 
 class GitToolsTests(unittest.TestCase):
@@ -28,9 +28,9 @@ class GitToolsTests(unittest.TestCase):
         self._run_git(["add", "--", "tracked.txt", ".env"])
         self._run_git(["commit", "-qm", "Initial commit"])
         self.patches = [
-            patch("tools.git_tools.get_allowed_dirs", return_value=[self.root]),
-            patch("tools.git_tools.is_path_read_only", return_value=False),
-            patch("tools.git_tools.resolve_safe_path", side_effect=self._resolve_allowed),
+            patch("tools.git.repository.get_allowed_dirs", return_value=[self.root]),
+            patch("tools.git.repository.is_path_read_only", return_value=False),
+            patch("tools.git.repository.resolve_safe_path", side_effect=self._resolve_allowed),
             patch("security.get_allowed_dirs", return_value=[self.root]),
             patch("security.is_path_read_only", return_value=False),
         ]
@@ -158,7 +158,7 @@ class GitToolsTests(unittest.TestCase):
 
     def test_restore_rejects_read_only_repository(self) -> None:
         (self.repo / "tracked.txt").write_text("modified\n", encoding="utf-8")
-        with patch("tools.git_tools.is_path_read_only", return_value=True):
+        with patch("tools.git.repository.is_path_read_only", return_value=True):
             with self.assertRaises(PermissionError):
                 git_tools.git_restore(str(self.repo), ["tracked.txt"])
 
@@ -176,7 +176,7 @@ class GitToolsTests(unittest.TestCase):
             reject_sensitive_descendants(self.repo)
 
     def test_git_environment_uses_windows_null_device(self) -> None:
-        with patch("tools.git_tools.os.name", "nt"):
+        with patch("tools.git.repository.os.name", "nt"):
             self.assertEqual(git_tools._null_device(), "nul")
 
     def test_git_environment_does_not_inherit_server_variables(self) -> None:

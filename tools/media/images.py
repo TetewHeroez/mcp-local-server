@@ -4,7 +4,7 @@ from typing import Any
 from fastmcp import FastMCP
 from PIL import Image, ImageOps
 
-from tools.safe_io import atomic_output, check_output, checked_path
+from tools.shared.safe_io import atomic_output, check_output, checked_path
 
 _OUTPUT_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
 _INPUT_FORMATS = {

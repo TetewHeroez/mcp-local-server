@@ -7,7 +7,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from security import ensure_not_sensitive
-from tools.safe_io import atomic_output, check_output, checked_path, is_link, windows_reserved
+from tools.shared.safe_io import atomic_output, check_output, checked_path, is_link, windows_reserved
 
 _MAX_FILES = 2000
 _MAX_INPUT = 250 * 1024 * 1024

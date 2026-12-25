@@ -19,22 +19,16 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `server.py` | Initializes FastMCP, registers tools, and starts the server |
 | `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
 | `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
-| `tools/files.py` | File and directory operation tools |
-| `tools/search.py` | Search, batch replacement and directory trees |
-| `tools/pdf.py` | PDF text extraction and PNG rendering |
-| `tools/docx_tools.py` | Indexed Word reads, edit previews and document creation with python-docx |
-| `tools/images.py` | Image inspection and optimization with Pillow |
-| `tools/archives.py` | ZIP creation and extraction |
-| `tools/web.py` | Public HTTP(S) text retrieval and downloads |
-| `tools/safe_io.py` | Path checks and atomic file publication for these tools |
-| `tools/ocr_worker.py` | Recyclable subprocess for OCR inference |
-| `tools/latex.py` | Restricted LaTeX compilation, linting, bibliography processing, and diagnostics |
-| `tools/git_tools.py` | Git status, diff, log, restore and local commits |
-| `tools/system.py` | System memory, disk, and OCR-worker resource reporting |
-| `tools/jobs.py` | Async job queue, status, cancellation, and paginated result tools |
-| `tools/audio.py` | Local audio transcription tool with caching and job integration |
-| `tools/whisper_worker.py` | Isolated `faster-whisper` subprocess worker with progress streaming |
-| `tools/__init__.py` | Registers tool groups |
+| `tools/__init__.py` | Registers the base tools and loads enabled Word and LaTeX groups |
+| `tools/word/` | Word document reads, editing and creation in `docx.py` |
+| `tools/latex/` | Compilation, linting and bibliography commands in `compiler.py` |
+| `tools/git/` | Local Git operations in `repository.py` |
+| `tools/pdf/` | PDF extraction and rendering in `reader.py`, OCR subprocess in `ocr_worker.py` |
+| `tools/filesystem/` | File operations, search, batch replacement and ZIP archives |
+| `tools/media/` | Image processing, audio transcription and the Whisper worker |
+| `tools/web/` | Public HTTP(S) text retrieval and downloads |
+| `tools/system/` | System resources, background jobs and Node commands |
+| `tools/shared/` | Shared path checks and atomic output in `safe_io.py` |
 | `ui.py`, `ui.html` | Local web UI |
 | `pyproject.toml`, `uv.lock`, `requirements*.txt` | Project metadata, locked dependencies, and pip installation profiles |
 | `.env.example` | Local configuration template |
@@ -66,15 +60,22 @@ npm install --global pm2
 
 ### Installation profiles
 
-Activate the environment with `.venv\Scripts\Activate.ps1`. For a specific CPU or CUDA build, [install PyTorch first](#ocr-for-scanned-pdfs). Run one command below and set the two flags in `.env`. Restart the server and refresh the MCP client's tool list after a change.
+Set `ENABLE_WORD_TOOLS` and `ENABLE_LATEX_TOOLS` in `.env`. For a specific CPU or CUDA build, [install PyTorch first](#ocr-for-scanned-pdfs). Activate the environment with `.venv\Scripts\Activate.ps1`, then run the same command for every profile:
 
-| Profile | Install in the activated environment | `ENABLE_WORD_TOOLS` | `ENABLE_LATEX_TOOLS` |
+```powershell
+python install.py
+```
+
+| Profile | `ENABLE_WORD_TOOLS` | `ENABLE_LATEX_TOOLS` | Python dependencies |
 | --- | --- | --- | --- |
-| Word-only | `pip install -r requirements-word.txt` | `true` | `false` |
-| LaTeX-only | `pip install -r requirements-base.txt` | `false` | `true` |
-| Full (default) | `pip install -r requirements.txt` | `true` | `true` |
+| Base (default) | `false` | `false` | Core tools including PDF/OCR |
+| Word-only | `true` | `false` | Base plus `python-docx` |
+| LaTeX-only | `false` | `true` | Base |
+| Full | `true` | `true` | Word plus `faster-whisper` and PyAV |
 
-Every profile includes filesystem, PDF/OCR, image, archive, web, Git, Node, system and job tools. For base tools alone, install `requirements-base.txt` and set both flags to `false`. Disabled groups are omitted from the MCP schema. Missing or blank flags default to `true`. Values accept `1/0`, `true/false`, `yes/no` and `on/off` in any letter case. An invalid value stops startup and identifies the setting.
+Missing or blank flags default to `false` for both installation and registration. Existing process variables take priority over `.env`. Values accept `1/0`, `true/false`, `yes/no` and `on/off` in any letter case. Invalid values identify the setting. To retain both groups when upgrading, explicitly set both flags to `true`.
+
+After changing flags, rerun `python install.py`, restart the server and refresh the MCP client's tool list. Disabling a group removes it from the MCP schema. Previously installed packages stay in the environment. Filesystem, PDF/OCR, image, archive, web, Git, Node, system and job tools remain available in every profile.
 
 Word requires `python-docx`. The [LaTeX tools](#compile-latex-documents) use separately installed executables. `transcribe_audio` is registered in every profile and loads `faster-whisper` in its worker when needed. Install the Full profile for transcription.
 
@@ -425,11 +426,11 @@ Heavy operations can run asynchronously through the internal job manager stored 
 
 YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
 
-Choose the PyTorch build before installing your profile. The commands below show Full. Substitute the requirements file from [Installation profiles](#installation-profiles) for a smaller install. The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
+Choose the PyTorch build before [installing your profile](#installation-profiles). The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
 
 ```powershell
 .venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe install.py
 ```
 
 For CUDA inference, use the [official PyTorch installation selector](https://pytorch.org/get-started/locally/) to choose a build compatible with the installed NVIDIA driver, install that build into `.venv` first, and then install the project requirements:
@@ -437,7 +438,7 @@ For CUDA inference, use the [official PyTorch installation selector](https://pyt
 ```powershell
 $env:PYTORCH_INDEX_URL = Read-Host "PyTorch wheel index URL from the official selector"
 .venv\Scripts\python.exe -m pip install torch torchvision --index-url $env:PYTORCH_INDEX_URL
-.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe install.py
 ```
 
 The requirements include `yomitoku`, `pypdfium2`, `numpy`, and `psutil`; the PDF renderer processes only requested pages, and `psutil` enables OCR-worker RSS recycling and system resource reporting. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.

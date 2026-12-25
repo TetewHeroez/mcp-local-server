@@ -11,9 +11,9 @@ from config import (
     get_allowed_dirs,
 )
 from tools import register_tools
-from tools.audio import cleanup_transcribe_cache
-from tools.jobs import get_job_manager
-from tools.pdf import cleanup_ocr_cache
+from tools.media.audio import cleanup_transcribe_cache
+from tools.pdf.reader import cleanup_ocr_cache
+from tools.system.jobs import get_job_manager
 
 _CLEANUP_INTERVAL_SECONDS = 6 * 3600
 

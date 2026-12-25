@@ -21,11 +21,11 @@ from config import (
     WHISPER_WORKER_IDLE_SECONDS,
 )
 from security import ensure_not_sensitive, resolve_safe_path
-from tools.jobs import JobContext, get_job_manager, resolve_internal_dir
-from tools.whisper_worker import (
+from tools.media.whisper_worker import (
     WhisperWorkerManager,
     make_whisper_profile,
 )
+from tools.system.jobs import JobContext, get_job_manager, resolve_internal_dir
 
 _ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
 _LANGUAGE_PATTERN = re.compile(r"^[a-zA-Z]{2,8}(?:-[a-zA-Z]{2,8})?$")

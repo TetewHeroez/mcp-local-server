@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import archives
+from tools.filesystem import archives
 
 
 class ArchiveTests(unittest.TestCase):
@@ -148,8 +148,8 @@ class ArchiveTests(unittest.TestCase):
             source_link.mkdir()
             (source_link / "outside.txt").touch()
             dest_link.mkdir()
-            self.enterContext(patch("tools.safe_io.is_link", side_effect=lambda path: path == source_link))
-            self.enterContext(patch("tools.archives.is_link", side_effect=lambda path: path == dest_link))
+            self.enterContext(patch("tools.shared.safe_io.is_link", side_effect=lambda path: path == source_link))
+            self.enterContext(patch("tools.filesystem.archives.is_link", side_effect=lambda path: path == dest_link))
         else:
             dest_link.symlink_to(target, target_is_directory=True)
         archives.archive_zip([str(self.source)], str(self.output))

@@ -39,7 +39,7 @@ from config import (
     get_read_only_dirs,
 )
 from security import ensure_not_sensitive, resolve_safe_path
-from tools.ocr_worker import (
+from tools.pdf.ocr_worker import (
     OCRWorkerError,
     OCRWorkerManager,
     OCRWorkerTimeout,
@@ -47,7 +47,7 @@ from tools.ocr_worker import (
     make_profile,
     profile_summary,
 )
-from tools.safe_io import atomic_output, checked_path
+from tools.shared.safe_io import atomic_output, checked_path
 
 OCRMethod = Literal["text", "ocr", "ocr_cache"]
 

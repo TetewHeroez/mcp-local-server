@@ -1,8 +1,13 @@
 import os
 import sys
 import unittest
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
+from dotenv import load_dotenv
+
+import install
 from tools import register_tools
 
 
@@ -42,7 +47,35 @@ class ToolRegistrationTests(unittest.TestCase):
         return set(registry.tools)
 
     def test_default_profile(self) -> None:
-        self.assertEqual(self.registered(), BASE | WORD | LATEX)
+        self.assertEqual(self.registered(), BASE)
+
+    @patch("install.find_spec", return_value=object())
+    def test_installer_and_registry_share_dotenv_flags(self, find_spec) -> None:
+        cases = [
+            ("", "requirements-base.txt", BASE),
+            ("ENABLE_WORD_TOOLS=\nENABLE_LATEX_TOOLS=", "requirements-base.txt", BASE),
+            ("ENABLE_WORD_TOOLS=' Yes '", "requirements-word.txt", BASE | WORD),
+            ("ENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
+            ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements.txt", BASE | WORD | LATEX),
+        ]
+        for contents, requirements, expected in cases:
+            with self.subTest(contents=contents), patch.dict(os.environ), patch("install.subprocess.run") as run:
+                load_dotenv(stream=StringIO(contents))
+                install.main()
+                run.assert_called_once_with(
+                    [sys.executable, "-m", "pip", "install", "-r", requirements],
+                    cwd=Path(install.__file__).resolve().parent, check=True,
+                )
+                self.assertEqual(self.registered(), expected)
+
+    @patch("install.find_spec", return_value=None)
+    def test_installer_bootstraps_dotenv_without_pip(self, find_spec) -> None:
+        with patch("install.subprocess.run") as run:
+            install.main()
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_args_list[0].args[0], [sys.executable, "-m", "ensurepip"])
+            self.assertTrue(run.call_args_list[1].args[0][-1].startswith("python-dotenv"))
+            self.assertEqual(run.call_args_list[2].args[0][-1], "requirements-base.txt")
 
     def test_profiles_skip_disabled_imports(self) -> None:
         for word, latex in ((True, True), (True, False), (False, True), (False, False)):
@@ -54,11 +87,11 @@ class ToolRegistrationTests(unittest.TestCase):
                 if word:
                     expected.update(WORD)
                 else:
-                    missing.update({"tools.docx_tools": None, "docx": None})
+                    missing.update({"tools.word.docx": None, "docx": None})
                 if latex:
                     expected.update(LATEX)
                 else:
-                    missing["tools.latex"] = None
+                    missing["tools.latex.compiler"] = None
                 with patch.dict(sys.modules, missing):
                     self.assertEqual(self.registered(), expected)
 
@@ -66,19 +99,24 @@ class ToolRegistrationTests(unittest.TestCase):
         for value in ("", "  ", "1", " TrUe ", "YES", "on", "0", "FALSE", " No ", "Off"):
             with self.subTest(value=value):
                 os.environ.update(ENABLE_WORD_TOOLS=value, ENABLE_LATEX_TOOLS=value)
-                enabled = value.strip().lower() not in {"0", "false", "no", "off"}
+                enabled = value.strip().lower() in {"1", "true", "yes", "on"}
                 self.assertEqual(self.registered(), BASE | WORD | LATEX if enabled else BASE)
 
-    def test_invalid_flag_names_the_setting(self) -> None:
+    @patch("install.find_spec", return_value=object())
+    def test_invalid_flag_names_the_setting(self, find_spec) -> None:
         for name in ("ENABLE_WORD_TOOLS", "ENABLE_LATEX_TOOLS"):
             with self.subTest(name=name), patch.dict(os.environ, {name: "sometimes"}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.registered()
+                with patch("install.subprocess.run") as run, self.assertRaisesRegex(ValueError, name):
+                    install.main()
+                run.assert_not_called()
 
+    @patch.dict(os.environ, ENABLE_WORD_TOOLS="true")
     def test_missing_docx_reports_word_install_command(self) -> None:
         with patch.dict(sys.modules, {"docx": None}):
-            sys.modules.pop("tools.docx_tools", None)
-            with self.assertRaisesRegex(RuntimeError, r"python-docx.*pip install -r requirements-word\.txt"):
+            sys.modules.pop("tools.word.docx", None)
+            with self.assertRaisesRegex(RuntimeError, r"python-docx.*python install\.py"):
                 self.registered()
 
 

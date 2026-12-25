@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tools.pdf import inspect_pdf
+from tools.pdf.reader import inspect_pdf
 
 
 class InspectPdfTests(unittest.TestCase):
@@ -19,10 +19,10 @@ class InspectPdfTests(unittest.TestCase):
                     SimpleNamespace(extract_text=lambda: ""),
                 ]
             )
-            with patch("tools.pdf.resolve_safe_path", return_value=pdf_path), patch(
-                "tools.pdf.PdfReader",
+            with patch("tools.pdf.reader.resolve_safe_path", return_value=pdf_path), patch(
+                "tools.pdf.reader.PdfReader",
                 return_value=fake_reader,
-            ), patch("tools.pdf._OCR_WORKER.run") as worker:
+            ), patch("tools.pdf.reader._OCR_WORKER.run") as worker:
                 result = inspect_pdf(str(pdf_path), min_text_chars=3)
 
         self.assertEqual(result["total_pages"], 3)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.search import search_replace_batch
+from tools.filesystem.search import search_replace_batch
 
 
 class SearchReplaceTests(unittest.TestCase):
@@ -117,7 +117,7 @@ class SearchReplaceTests(unittest.TestCase):
         except OSError:
             # Windows may require elevated rights for creating real symbolic links.
             link.write_bytes(b"old")
-            self.enterContext(patch("tools.safe_io.is_link", side_effect=lambda path: path == link))
+            self.enterContext(patch("tools.shared.safe_io.is_link", side_effect=lambda path: path == link))
         result = search_replace_batch(str(self.project), "old", "new", confirm=True)
         self.assertEqual(result["files_matched"], 0)
         self.assertEqual(link.read_bytes(), b"old")

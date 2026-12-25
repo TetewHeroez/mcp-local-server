@@ -25,7 +25,7 @@ from config import (
     is_path_read_only,
 )
 from security import ensure_not_sensitive, resolve_safe_path
-from tools.jobs import JobContext, get_job_manager, track_worker
+from tools.system.jobs import JobContext, get_job_manager, track_worker
 
 LatexEngine = Literal["auto", "lualatex", "xelatex", "pdflatex"]
 

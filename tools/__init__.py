@@ -1,44 +1,34 @@
-import os
-
 from fastmcp import FastMCP
 
-from tools.archives import register_archive_tools
-from tools.audio import register_audio_tools
-from tools.files import register_file_tools
-from tools.git_tools import register_git_tools
-from tools.images import register_image_tools
-from tools.jobs import register_job_tools
-from tools.node_cmd import register_node_cmd_tools
-from tools.pdf import register_pdf_tools
-from tools.search import register_search_tools
-from tools.system import register_system_tools
-from tools.web import register_web_tools
-
-
-def _enabled(name: str) -> bool:
-    value = os.getenv(name, "").strip().lower()
-    if value in {"", "1", "true", "yes", "on"}:
-        return True
-    if value in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"Invalid {name}: expected 1/0, true/false, yes/no or on/off.")
+from config import tool_enabled
+from tools.filesystem.archives import register_archive_tools
+from tools.filesystem.files import register_file_tools
+from tools.filesystem.search import register_search_tools
+from tools.git.repository import register_git_tools
+from tools.media.audio import register_audio_tools
+from tools.media.images import register_image_tools
+from tools.pdf.reader import register_pdf_tools
+from tools.system.jobs import register_job_tools
+from tools.system.node_cmd import register_node_cmd_tools
+from tools.system.resources import register_system_tools
+from tools.web.fetch import register_web_tools
 
 
 def register_tools(mcp: FastMCP) -> None:
-    word_enabled = _enabled("ENABLE_WORD_TOOLS")
-    latex_enabled = _enabled("ENABLE_LATEX_TOOLS")
+    word_enabled = tool_enabled("ENABLE_WORD_TOOLS")
+    latex_enabled = tool_enabled("ENABLE_LATEX_TOOLS")
     if word_enabled:
         try:
-            from tools.docx_tools import register_docx_tools
+            from tools.word.docx import register_docx_tools
         except ModuleNotFoundError as exc:
             if exc.name != "docx":
                 raise
             raise RuntimeError(
-                "ENABLE_WORD_TOOLS requires python-docx. Run pip install -r requirements-word.txt "
+                "ENABLE_WORD_TOOLS requires python-docx. Run python install.py "
                 "or set ENABLE_WORD_TOOLS=false."
             ) from exc
     if latex_enabled:
-        from tools.latex import register_latex_tools
+        from tools.latex.compiler import register_latex_tools
 
     register_file_tools(mcp)
     register_search_tools(mcp)

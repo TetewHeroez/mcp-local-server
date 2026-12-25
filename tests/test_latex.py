@@ -9,14 +9,14 @@ from unittest.mock import patch
 
 import psutil
 
-from tools import latex
+from tools.latex import compiler as latex
 
 
 class LatexTests(unittest.TestCase):
     def _patch_allowed_root(self, root: Path):
         return (
-            patch("tools.latex.get_allowed_dirs", return_value=[root.resolve()]),
-            patch("tools.latex.is_path_read_only", return_value=False),
+            patch("tools.latex.compiler.get_allowed_dirs", return_value=[root.resolve()]),
+            patch("tools.latex.compiler.is_path_read_only", return_value=False),
             patch("security.get_allowed_dirs", return_value=[root.resolve()]),
             patch("security.is_path_read_only", return_value=False),
         )
@@ -34,10 +34,10 @@ class LatexTests(unittest.TestCase):
     ) -> dict[str, object]:
         patches = self._patch_allowed_root(root)
         with patches[0], patches[1], patches[2], patches[3], patch(
-            "tools.latex.LATEX_DEFAULT_ENGINE",
+            "tools.latex.compiler.LATEX_DEFAULT_ENGINE",
             "lualatex",
         ), patch(
-            "tools.latex.LATEX_DISTRO",
+            "tools.latex.compiler.LATEX_DISTRO",
             "auto",
         ):
             return latex._compile_sync(
@@ -138,12 +138,12 @@ class LatexTests(unittest.TestCase):
 
                     patches = self._patch_allowed_root(root)
                     with patches[0], patches[1], patches[2], patches[3], patch(
-                        "tools.latex.LATEX_DISTRO", "auto",
+                        "tools.latex.compiler.LATEX_DISTRO", "auto",
                     ), patch(
-                        "tools.latex._locate_engine", return_value="lualatex",
+                        "tools.latex.compiler._locate_engine", return_value="lualatex",
                     ), patch(
-                        "tools.latex._engine_info", return_value=("", distro, help_text),
-                    ), patch("tools.latex.subprocess.Popen") as popen:
+                        "tools.latex.compiler._engine_info", return_value=("", distro, help_text),
+                    ), patch("tools.latex.compiler.subprocess.Popen") as popen:
                         popen.return_value.returncode = 0
                         result = asyncio.run(
                             latex.compile_latex(

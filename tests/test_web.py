@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from tools import web
+from tools.web import fetch as web
 
 
 URL = "https://source.invalid/start"

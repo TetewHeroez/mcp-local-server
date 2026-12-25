@@ -10,6 +10,15 @@ SETTINGS_FILE = BASE_DIR / "settings.toml"
 load_dotenv(ENV_FILE)
 
 
+def tool_enabled(name: str) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"", "0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid {name}: expected 1/0, true/false, yes/no or on/off.")
+
+
 def _load_settings() -> dict:
     try:
         with SETTINGS_FILE.open("rb") as handle:

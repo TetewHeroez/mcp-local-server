@@ -16,8 +16,8 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Inches
 from PIL import Image
 
-from tools import docx_tools
-from tools.docx_tools import create_docx, edit_docx, read_docx
+from tools.word import docx as docx_tools
+from tools.word.docx import create_docx, edit_docx, read_docx
 
 
 _FONT_THEMES = ("asciiTheme", "hAnsiTheme", "cstheme", "eastAsiaTheme")

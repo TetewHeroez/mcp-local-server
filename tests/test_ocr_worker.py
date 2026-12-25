@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tools.ocr_worker import (
+from tools.pdf.ocr_worker import (
     OCRWorkerError,
     OCRWorkerManager,
     OCRWorkerTimeout,
@@ -74,7 +74,7 @@ class OCRWorkerManagerTests(unittest.TestCase):
         self.started: list[subprocess.Popen[str]] = []
         self.real_popen = subprocess.Popen
         self.popen_patch = patch(
-            "tools.ocr_worker.subprocess.Popen",
+            "tools.pdf.ocr_worker.subprocess.Popen",
             side_effect=self._record_process,
         )
         self.popen_patch.start()
@@ -195,17 +195,17 @@ class OCRWorkerManagerTests(unittest.TestCase):
     def test_worker_protocol_escapes_unicode_for_legacy_stdout_encoding(self) -> None:
         output_bytes = io.BytesIO()
         protocol_stdout = io.TextIOWrapper(output_bytes, encoding="cp1252")
-        with patch("tools.ocr_worker.sys.stdin", io.StringIO("{}\n")), patch(
-            "tools.ocr_worker.sys.stdout",
+        with patch("tools.pdf.ocr_worker.sys.stdin", io.StringIO("{}\n")), patch(
+            "tools.pdf.ocr_worker.sys.stdout",
             protocol_stdout,
         ), patch(
-            "tools.ocr_worker.sys.stderr",
+            "tools.pdf.ocr_worker.sys.stderr",
             io.StringIO(),
         ), patch(
-            "tools.ocr_worker._process_request",
+            "tools.pdf.ocr_worker._process_request",
             return_value="日本語",
         ), patch(
-            "tools.ocr_worker.threading.Thread",
+            "tools.pdf.ocr_worker.threading.Thread",
         ):
             _worker_main()
         protocol_stdout.flush()
@@ -223,7 +223,7 @@ class OCRWorkerManagerTests(unittest.TestCase):
         self.assertEqual(fallback["num_workers"], 1)
 
     def test_oom_retries_with_fallback_profile(self) -> None:
-        from tools import pdf
+        from tools.pdf import reader as pdf
 
         profile = self._profile()
 
@@ -266,7 +266,7 @@ class OCRWorkerManagerTests(unittest.TestCase):
 class ReadPdfTests(unittest.TestCase):
     def test_never_ocr_preserves_structured_result(self) -> None:
         from pypdf import PdfWriter
-        from tools.pdf import read_pdf
+        from tools.pdf.reader import read_pdf
 
         with tempfile.TemporaryDirectory() as directory:
             pdf_path = Path(directory) / "document.pdf"
@@ -276,10 +276,10 @@ class ReadPdfTests(unittest.TestCase):
                 writer.write(file)
 
             with patch(
-                "tools.pdf.resolve_safe_path",
+                "tools.pdf.reader.resolve_safe_path",
                 return_value=pdf_path,
             ), patch(
-                "tools.pdf.asyncio.get_running_loop",
+                "tools.pdf.reader.asyncio.get_running_loop",
                 return_value=_FakeLoop(),
             ):
                 result = _run_coroutine_synchronously(

@@ -231,7 +231,7 @@ class OCRWorkerManager:
         try:
             process = subprocess.Popen(
                 self.command,
-                cwd=Path(__file__).resolve().parents[1],
+                cwd=Path(__file__).resolve().parents[2],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

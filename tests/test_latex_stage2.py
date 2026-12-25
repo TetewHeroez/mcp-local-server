@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import psutil
 
-from tools import latex, register_tools
+from tools import register_tools
+from tools.latex import compiler as latex
 
 
 class ToolRegistry:
@@ -27,12 +28,13 @@ class ToolRegistry:
 class LatexStageTwoTests(unittest.TestCase):
     def _patch_allowed_root(self, root: Path, read_only: bool = False):
         return (
-            patch("tools.latex.get_allowed_dirs", return_value=[root.resolve()]),
-            patch("tools.latex.is_path_read_only", return_value=read_only),
+            patch("tools.latex.compiler.get_allowed_dirs", return_value=[root.resolve()]),
+            patch("tools.latex.compiler.is_path_read_only", return_value=read_only),
             patch("security.get_allowed_dirs", return_value=[root.resolve()]),
             patch("security.is_path_read_only", return_value=read_only),
         )
 
+    @patch.dict(os.environ, ENABLE_LATEX_TOOLS="true")
     def test_stage_two_tools_are_registered(self) -> None:
         registry = ToolRegistry()
 
@@ -53,7 +55,7 @@ class LatexStageTwoTests(unittest.TestCase):
             source.write_text("\\documentclass{article}\n", encoding="utf-8")
             patches = self._patch_allowed_root(root, read_only=True)
             with patches[0], patches[1], patches[2], patches[3], patch(
-                "tools.latex._locate_engine",
+                "tools.latex.compiler._locate_engine",
                 return_value=None,
             ):
                 result = latex._check_latex_sync(str(source), 50, 30)
@@ -86,7 +88,7 @@ class LatexStageTwoTests(unittest.TestCase):
         self.assertEqual(issues[0]["line"], 1)
         self.assertEqual(issues[0]["code"], 18)
         self.assertEqual(issues[0]["kind"], "Warning")
-        with patch("tools.latex.os.name", "nt"):
+        with patch("tools.latex.compiler.os.name", "nt"):
             self.assertIsNotNone(latex._chktex_windows_note("1.7.9"))
             self.assertIsNotNone(latex._chktex_windows_note(None))
             self.assertIsNone(latex._chktex_windows_note("1.7.10"))
@@ -154,7 +156,7 @@ class LatexStageTwoTests(unittest.TestCase):
             aux.write_text("\\relax\n", encoding="utf-8")
             patches = self._patch_allowed_root(root)
             with patches[0], patches[1], patches[2], patches[3], patch(
-                "tools.latex._locate_engine",
+                "tools.latex.compiler._locate_engine",
                 return_value=None,
             ):
                 result = latex._run_bib_sync(str(aux), "auto", False, 60)
@@ -307,7 +309,7 @@ class LatexStageTwoTests(unittest.TestCase):
             )
             patches = self._patch_allowed_root(root)
             with patches[0], patches[1], patches[2], patches[3], patch(
-                "tools.latex.LATEX_DISTRO",
+                "tools.latex.compiler.LATEX_DISTRO",
                 "auto",
             ):
                 compile_result = latex._compile_sync(str(tex), "pdflatex", 1, None, False, 45)

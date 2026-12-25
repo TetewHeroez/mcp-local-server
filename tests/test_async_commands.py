@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 import psutil
 
-from tools import jobs, latex, node_cmd
+from tools.latex import compiler as latex
+from tools.system import jobs, node_cmd
 
 
 class AsyncCommandTests(unittest.TestCase):
@@ -24,9 +25,9 @@ class AsyncCommandTests(unittest.TestCase):
             jobs_dir=self.root / "jobs", max_concurrent=1, ttl_hours=1,
         )
         self.enterContext(patch.object(jobs, "_JOB_MANAGER", self.manager))
-        for module in ("security", "tools.latex", "tools.node_cmd"):
+        for module in ("security", "tools.latex.compiler", "tools.system.node_cmd"):
             self.enterContext(patch(f"{module}.get_allowed_dirs", return_value=[self.project]))
-        for module in ("security", "tools.latex"):
+        for module in ("security", "tools.latex.compiler"):
             self.enterContext(patch(f"{module}.is_path_read_only", return_value=False))
         self.resolve_node = self.enterContext(patch.object(
             node_cmd, "_resolve_node_command", return_value=[sys.executable, "-c", "print(42)"],
