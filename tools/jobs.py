@@ -7,6 +7,9 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -140,6 +143,10 @@ class JobContext:
     def is_cancelled(self) -> bool:
         return self.cancel_event.is_set()
 
+    def check_cancelled(self) -> None:
+        if self.is_cancelled():
+            raise CancelledError()
+
     def register_pid(self, pid: int | None) -> None:
         self._manager._set_worker_pid(self.job_id, pid)
 
@@ -148,6 +155,24 @@ class JobContext:
 
 
 JobRunner = Callable[[JobContext], dict[str, Any]]
+
+
+@contextmanager
+def track_worker(context: JobContext | None, pid: int) -> Iterator[None]:
+    if context is None:
+        yield
+        return
+    # Registering after a concurrent cancel also terminates the new process.
+    try:
+        context.register_pid(pid)
+    except Exception:
+        terminate_process_tree_by_pid(pid)
+        raise
+    try:
+        yield
+    finally:
+        context.register_pid(None)
+    context.check_cancelled()
 
 
 class JobManager:
@@ -500,6 +525,15 @@ class JobManager:
             data = _read_json(self._result_path(safe_id))
             if data is None:
                 raise FileNotFoundError(f"Result data is missing for job: {safe_id}")
+        if meta.get("type") in {"compile_latex", "run_node_cmd"}:
+            return {
+                "job_id": safe_id,
+                "type": meta.get("type"),
+                "status": status,
+                "ready": True,
+                "summary": meta.get("summary") or {},
+                "result": data,
+            }
         full_text = str(data.get("text", ""))
         total_chars = len(full_text)
         sliced = full_text[offset:offset + limit]
@@ -552,7 +586,7 @@ def register_job_tools(mcp: FastMCP) -> None:
         description="Return status, timestamps, progress, and error summary for an async job"
     )(job_status)
     mcp.tool(
-        description="Return paginated text output for a completed async job"
+        description="Return structured command results or paginated text for a completed job"
     )(job_result)
     mcp.tool(
         description="Cancel a queued or running async job and terminate its worker process tree"

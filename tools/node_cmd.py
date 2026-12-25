@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 
 from config import get_allowed_dirs
 from security import ensure_not_git_metadata, ensure_not_sensitive, resolve_safe_path
-from tools.jobs import terminate_process_tree_by_pid
+from tools.jobs import JobContext, get_job_manager, terminate_process_tree_by_pid, track_worker
 
 NodeTool = Literal["npx", "npm", "pnpm"]
 
@@ -263,6 +263,7 @@ def _run_node_cmd_sync(
     args: list[str],
     confirm: bool,
     timeout_seconds: int | None,
+    context: JobContext | None = None,
 ) -> dict[str, Any]:
     if tool not in _VALID_TOOLS:
         raise ValueError("tool must be one of: 'npx', 'npm', 'pnpm'.")
@@ -283,6 +284,8 @@ def _run_node_cmd_sync(
             "timeout_seconds": effective_timeout,
         }
 
+    if context is not None:
+        context.check_cancelled()
     started_at = time.monotonic()
     process = subprocess.Popen(
         command,
@@ -298,26 +301,8 @@ def _run_node_cmd_sync(
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
-    timed_out = False
-    stdout = ""
-    stderr = ""
-    try:
-        stdout, stderr = process.communicate(timeout=effective_timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        terminate_process_tree_by_pid(process.pid)
-        try:
-            stdout, stderr = process.communicate(timeout=2)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            if process.stdout is not None:
-                process.stdout.close()
-            if process.stderr is not None:
-                process.stderr.close()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+    with track_worker(context, process.pid):
+        stdout, stderr, timed_out = _collect_output(process, effective_timeout)
 
     stdout_out, stdout_truncated = _bound_output(stdout or "")
     stderr_out, stderr_truncated = _bound_output(stderr or "")
@@ -337,13 +322,52 @@ def _run_node_cmd_sync(
     }
 
 
+def _collect_output(process: subprocess.Popen[str], timeout: int) -> tuple[str, str, bool]:
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        return stdout, stderr, False
+    except subprocess.TimeoutExpired:
+        terminate_process_tree_by_pid(process.pid)
+        try:
+            stdout, stderr = process.communicate(timeout=2)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            return "", "", True
+        return stdout, stderr, True
+
+
 async def run_node_cmd(
     cwd: str,
     tool: NodeTool,
     args: list[str],
     confirm: bool = False,
     timeout_seconds: int | None = None,
+    async_mode: bool = False,
 ) -> dict[str, Any]:
+    if not isinstance(async_mode, bool):
+        raise ValueError("async_mode must be a boolean.")
+    if async_mode and confirm is True:
+        # Freeze the previewed arguments and revalidate the directory when dequeued.
+        arguments = args.copy() if isinstance(args, list) else args
+        preview = await asyncio.to_thread(
+            _run_node_cmd_sync, cwd, tool, arguments, False, timeout_seconds,
+        )
+
+        def runner(context: JobContext) -> dict[str, Any]:
+            return _run_node_cmd_sync(
+                preview["cwd"], tool, arguments, True, preview["timeout_seconds"], context,
+            )
+
+        job = get_job_manager().submit("run_node_cmd", runner)
+        return {"job_id": job["job_id"], "job_type": job["type"], "status": job["status"]}
     return await asyncio.to_thread(
         _run_node_cmd_sync,
         cwd,
@@ -358,6 +382,7 @@ def register_node_cmd_tools(mcp: FastMCP) -> None:
     mcp.tool(
         description=(
             "Preview or confirm running restricted npm, npx, or pnpm commands "
-            "inside an allowed read-write project directory without shell access"
+            "inside an allowed read-write project directory without shell access. "
+            "Use async_mode for confirmed background jobs"
         )
     )(run_node_cmd)

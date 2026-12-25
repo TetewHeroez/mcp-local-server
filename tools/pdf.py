@@ -2,14 +2,17 @@ import asyncio
 import atexit
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
+import pypdfium2
 from fastmcp import FastMCP
 from pypdf import PdfReader
 
@@ -44,9 +47,13 @@ from tools.ocr_worker import (
     make_profile,
     profile_summary,
 )
+from tools.safe_io import atomic_output, checked_path
 
 OCRMethod = Literal["text", "ocr", "ocr_cache"]
 
+# PDFium cannot be called concurrently from multiple server threads.
+_PDFIUM_LOCK = threading.Lock()
+_MAX_RENDER_PIXELS = 40_000_000
 _OCR_CACHE_LOCK = threading.Lock()
 _OCR_CACHE_TMP_MAX_AGE_SECONDS = 300.0
 _OCR_CACHE_CLEANUP_INTERVAL_SECONDS = 300.0
@@ -177,6 +184,83 @@ def inspect_pdf(file_path: str, min_text_chars: int = 20) -> dict[str, Any]:
         },
         "page_ranges": page_ranges,
         "pages": pages,
+    }
+
+
+def _render_page_numbers(pages: str | list[int], total: int, limit: int) -> list[int]:
+    if isinstance(pages, str):
+        numbers = []
+        for part in pages.split(","):
+            match = re.fullmatch(r"([0-9]+)(?:\s*-\s*([0-9]+))?", part.strip())
+            if not match:
+                raise ValueError("Use page numbers or ranges such as '1,3-5'.")
+            start = int(match[1])
+            end = int(match[2] or match[1])
+            if not 1 <= start <= end <= total:
+                raise ValueError(f"Page ranges must be between 1 and {total}.")
+            if len(numbers) + end - start + 1 > limit:
+                raise ValueError(f"At most {limit} pages may be rendered.")
+            numbers.extend(range(start, end + 1))
+    elif isinstance(pages, list):
+        numbers = pages
+        if not 1 <= len(numbers) <= limit:
+            raise ValueError(f"Choose between 1 and {limit} pages.")
+        if any(type(n) is not int or not 1 <= n <= total for n in numbers):
+            raise ValueError(f"Page numbers must be integers between 1 and {total}.")
+    else:
+        raise ValueError("pages must be a range string or a list of integers.")
+    return list(dict.fromkeys(numbers))
+
+
+def render_pdf_page(
+    file_path: str,
+    pages: str | list[int] = "1",
+    output_dir: str | None = None,
+    dpi: int = 150,
+    max_pages: int = 10,
+) -> dict[str, Any]:
+    source = checked_path(file_path)
+    if source.suffix.lower() != ".pdf":
+        raise ValueError("file_path must point to a .pdf file.")
+    if not source.is_file():
+        raise FileNotFoundError(f"PDF file not found: {source}")
+    directory = checked_path(source.parent if output_dir is None else output_dir, writable=True)
+    if directory.exists() and not directory.is_dir():
+        raise NotADirectoryError(f"Expected an output directory: {directory}")
+    if type(max_pages) is not int or not 1 <= max_pages <= 20:
+        raise ValueError("max_pages must be an integer between 1 and 20.")
+    if type(dpi) is not int:
+        raise ValueError("dpi must be an integer.")
+    dpi = min(300, max(72, dpi))
+    scale = dpi / 72
+    rendered_pages = []
+    with _PDFIUM_LOCK, closing(pypdfium2.PdfDocument(str(source))) as document:
+        numbers = _render_page_numbers(pages, len(document), max_pages)
+        destinations = [
+            checked_path(directory / f"{source.stem}_page_{number}.png", writable=True)
+            for number in numbers
+        ]
+        for number, path in zip(numbers, destinations):
+            with closing(document[number - 1]) as page:
+                width = math.ceil(page.get_width() * scale)
+                height = math.ceil(page.get_height() * scale)
+                if width * height > _MAX_RENDER_PIXELS:
+                    raise ValueError(f"Page {number} exceeds the {_MAX_RENDER_PIXELS}-pixel limit.")
+                with closing(page.render(scale=scale)) as bitmap, bitmap.to_pil() as image:
+                    with atomic_output(path, overwrite=True) as temporary:
+                        image.save(temporary, format="PNG", dpi=(dpi, dpi))
+                    rendered_pages.append({
+                        "page": number,
+                        "path": str(path),
+                        "width": image.width,
+                        "height": image.height,
+                        "size_bytes": path.stat().st_size,
+                    })
+    return {
+        "source_pdf": str(source),
+        "output_dir": str(directory),
+        "dpi": dpi,
+        "rendered_pages": rendered_pages,
     }
 
 
@@ -754,6 +838,12 @@ def register_pdf_tools(mcp: FastMCP) -> None:
             "Inspect page text coverage in an allowed PDF without starting OCR"
         )
     )(inspect_pdf)
+    mcp.tool(
+        description=(
+            "Render PDF pages (e.g. '1,3-5') as PNG files in a writable folder, "
+            "replacing previous renders of the same name and returning metadata."
+        )
+    )(render_pdf_page)
     mcp.tool(
         description=(
             "Remove expired or all files inside the internal OCR cache directory "

@@ -29,7 +29,21 @@ class ToolRegistrationTests(unittest.TestCase):
             "system_resources",
             "inspect_pdf",
             "run_node_cmd",
+            "compile_latex",
+            "job_status",
+            "job_result",
+            "job_cancel",
+            "search_replace_batch",
+            "git_commit",
+            "render_pdf_page",
+            "inspect_image",
+            "optimize_image",
+            "archive_zip",
+            "extract_zip",
+            "fetch_url",
+            "download_file",
         }.issubset(registry.tools))
+        self.assertNotIn("git_push", registry.tools)
 
 
 if __name__ == "__main__":

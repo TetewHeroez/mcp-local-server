@@ -1,11 +1,14 @@
 import fnmatch
 import os
 from pathlib import Path
+from typing import Any
 
+import regex
 from fastmcp import FastMCP
 
 from config import MAX_SEARCH_FILE_BYTES, SKIP_DIRS, get_allowed_dirs
 from security import ensure_not_sensitive, read_text_file, resolve_safe_path
+from tools.safe_io import atomic_output, checked_path
 
 
 def search_files(
@@ -132,7 +135,139 @@ def get_tree(
     return "\n".join(lines)
 
 
+def _replace_text(
+    text: str, expression: regex.Pattern, replacement: str, is_regex: bool,
+) -> tuple[str, int, int]:
+    # Bound expansion even for zero-width matches and repeated capture groups.
+    pieces = []
+    start = size = count = first = 0
+    for match in expression.finditer(text, timeout=1):
+        if match.start() < start or match.end() < match.start():
+            raise ValueError("Batch replacements require forward, non-overlapping matches.")
+        if count == 0:
+            first = match.start()
+        value = match.expand(replacement) if is_regex else replacement
+        size += match.start() - start + len(value)
+        if size > MAX_SEARCH_FILE_BYTES or count >= 200_000:
+            raise ValueError("Too many replacements or output too large.")
+        pieces.extend((text[start:match.start()], value))
+        start = match.end()
+        count += 1
+    pieces.append(text[start:])
+    return "".join(pieces), count, first
+
+
+def _line_preview(text: str, position: int) -> str:
+    start = max(text.rfind("\n", 0, position) + 1, position - 80)
+    return text[start:start + 200].partition("\n")[0].rstrip("\r")
+
+
+def search_replace_batch(
+    dir_path: str,
+    pattern: str,
+    replacement: str,
+    file_glob: str = "*",
+    is_regex: bool = False,
+    case_sensitive: bool = True,
+    max_files: int = 50,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    root = checked_path(dir_path, writable=True)
+    if not root.is_dir():
+        raise NotADirectoryError(str(root))
+    if not pattern or not file_glob:
+        raise ValueError("pattern and file_glob must not be empty.")
+    if type(max_files) is not int or not 1 <= max_files <= 200:
+        raise ValueError("max_files must be between 1 and 200.")
+    if not all(isinstance(flag, bool) for flag in (confirm, is_regex, case_sensitive)):
+        raise ValueError("confirm, is_regex and case_sensitive must be booleans.")
+    try:
+        expression = regex.compile(
+            pattern if is_regex else regex.escape(pattern),
+            0 if case_sensitive else regex.IGNORECASE,
+        )
+    except regex.error as exc:
+        raise ValueError(f"Invalid regular expression: {exc}") from exc
+    if expression.flags & regex.REVERSE:
+        raise ValueError("Batch replacements require forward matching.")
+
+    changes = []
+    skipped = scanned = total = 0
+    truncated = False
+    for directory, dirs, files in os.walk(root):
+        parent = Path(directory)
+        for name in sorted(dirs):
+            try:
+                checked_path(parent / name, writable=True)
+            except OSError:
+                dirs.remove(name)
+                skipped += 1
+        dirs.sort()
+        for name in sorted(files):
+            path = parent / name
+            relative = path.relative_to(root)
+            if not relative.match(file_glob) and not (
+                file_glob.startswith("**/") and relative.match(file_glob[3:])
+            ):
+                continue
+            if scanned >= max_files:
+                truncated = True
+                break
+            scanned += 1
+            try:
+                if checked_path(path, writable=True) != path or not path.is_file():
+                    raise PermissionError("Unsafe target.")
+                if path.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                    skipped += 1
+                    continue
+                with path.open("rb") as stream:
+                    data = stream.read(MAX_SEARCH_FILE_BYTES + 1)
+                if len(data) > MAX_SEARCH_FILE_BYTES or b"\0" in data:
+                    skipped += 1
+                    continue
+                text = data.decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                skipped += 1
+                continue
+            updated, count, first = _replace_text(text, expression, replacement, is_regex)
+            if not count:
+                continue
+            encoded = updated.encode("utf-8")
+            if len(encoded) > MAX_SEARCH_FILE_BYTES:
+                raise ValueError("Replacement would exceed the file size limit.")
+            changes.append({
+                "path": str(path),
+                "matches": count,
+                "before": _line_preview(text, first),
+                "after": _line_preview(updated, first),
+            })
+            total += count
+            if confirm and data != encoded:
+                with atomic_output(path, overwrite=True) as temp:
+                    temp.write_bytes(encoded)
+                    temp.chmod(path.stat().st_mode)
+                    if checked_path(path, writable=True) != path:
+                        raise PermissionError("Target changed during replacement.")
+                    with path.open("rb") as current:
+                        if current.read(MAX_SEARCH_FILE_BYTES + 1) != data:
+                            raise RuntimeError(f"File changed during replacement: {path}")
+        if truncated:
+            break
+    return {
+        "confirmed": confirm,
+        "applied": confirm and bool(changes),
+        "files_matched": len(changes),
+        "total_replacements": total,
+        "skipped_files": skipped,
+        "changes": changes,
+        "truncated": truncated,
+    }
+
+
 def register_search_tools(mcp: FastMCP) -> None:
+    mcp.tool(
+        description="Preview recursive UTF-8 replacements, then repeat with confirm=true to apply"
+    )(search_replace_batch)
     mcp.tool(
         description="Search for names or content in non-sensitive files within allowed directories"
     )(search_files)

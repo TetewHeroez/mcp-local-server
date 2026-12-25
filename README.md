@@ -20,11 +20,15 @@ MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed i
 | `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
 | `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
 | `tools/files.py` | File and directory operation tools |
-| `tools/search.py` | Search and directory-tree tools |
-| `tools/pdf.py` | PDF text extraction tool |
+| `tools/search.py` | Search, batch replacement and directory trees |
+| `tools/pdf.py` | PDF text extraction and PNG rendering |
+| `tools/images.py` | Image inspection and optimization with Pillow |
+| `tools/archives.py` | ZIP creation and extraction |
+| `tools/web.py` | Public HTTP(S) text retrieval and downloads |
+| `tools/safe_io.py` | Path checks and atomic file publication for these tools |
 | `tools/ocr_worker.py` | Recyclable subprocess for OCR inference |
 | `tools/latex.py` | Restricted LaTeX compilation, linting, bibliography processing, and diagnostics |
-| `tools/git_tools.py` | Hardened Git status, diff, log, and restore tools |
+| `tools/git_tools.py` | Git status, diff, log, restore and local commits |
 | `tools/system.py` | System memory, disk, and OCR-worker resource reporting |
 | `tools/jobs.py` | Async job queue, status, cancellation, and paginated result tools |
 | `tools/audio.py` | Local audio transcription tool with caching and job integration |
@@ -116,6 +120,26 @@ OCR model loading is lazy: importing or starting the server does not load the mo
 
 The internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Use `clear_ocr_cache(max_age_days=None, dry_run=false)` to preview or remove cached entries manually.
 
+## Batch edits and local commits
+
+`search_replace_batch(dir_path, pattern, replacement, file_glob="*.txt")` previews matching lines and counts in writable UTF-8 files. Repeat with `confirm=true` to apply the current matches. The tool skips Git metadata, sensitive paths, links, binary files and files over 2 MiB. It scans up to 50 eligible files by default (maximum 200). Check `truncated` before confirming. Literal matching is case-sensitive by default. Use `case_sensitive=false` to ignore case or `is_regex=true` for regular expressions with capture references. The regex engine has a one-second matching timeout per file. Writes are atomic per file.
+
+`git_commit(repo_path, message, paths=["notes.txt"])` previews repository-relative paths. Choose either `paths` or `all_changes=true`. Review `files_to_commit` and repeat with `confirm=true` for a local commit. Configure `user.name` and `user.email` in the local repository first. Sensitive candidates and unrelated staged changes block staging. The result includes the branch, commit hash and summary. No remote push is performed.
+
+## PDF, images and ZIP files
+
+- `render_pdf_page(file_path, pages="1,3-5", output_dir=...)` uses PDFium to write or replace `<stem>_page_<N>.png` in a writable directory. The default is the source folder. It returns paths, pixel dimensions and byte counts. DPI defaults to 150 and is clamped to 72–300. The default page limit is 10 and the maximum is 20.
+- `inspect_image` reports dimensions, format, mode, alpha and EXIF presence. `optimize_image` crops with `crop_box=[left, top, right, bottom]`, scales down proportionally with `max_width` or `max_height`, and saves the first frame as PNG, JPEG or WebP with EXIF removed. Quality ranges from 1 to 95 for JPEG and WebP. The default destination uses the suffix `_optimized`. Set `overwrite=true` to replace existing output.
+- `archive_zip(source_paths, output_zip_path)` accepts up to 2,000 files and 250 MiB of input. Directory scans skip links, Git metadata and sensitive files. `extract_zip(zip_path, dest_dir)` previews entries and conflicts. Repeat with `confirm=true` to extract. Extraction checks paths, special files, compression ratios, a 1,000-entry limit and a 200 MiB total. Both ZIP tools require `overwrite=true` to replace files.
+
+## Public web access
+
+`fetch_url` and `download_file` use HTTP(S) GET with a 60-second maximum timeout. Each request and up to five redirects must resolve entirely to public unicast addresses. The client connects to a validated IP and uses the hostname for TLS verification. Requests use a fixed set of headers without local cookies or credentials.
+
+`fetch_url(url)` reads up to 5 MiB, extracts visible HTML text by default and returns up to 20,000 characters (maximum 50,000). Use `extract_text=false` for raw HTML. Binary responses return metadata. Treat remote content as untrusted data.
+
+`download_file(url, dest_path)` checks DNS and the writable destination during preview. Repeat with `confirm=true` to stream to a temporary file and publish the completed download atomically. The result includes the final URL, byte count and SHA-256 digest. The default limit is 20 MiB (maximum 50 MiB). Existing files require `overwrite=true`.
+
 ## Git and system tools
 
 `git_status`, `git_diff`, `git_log`, and `git_restore` accept only a Git root or subdirectory inside `ALLOWED_DIRS`. Git runs with a reduced environment, system/global configuration disabled, hooks redirected to the platform null device, fsmonitor disabled, and pager fixed to `cat`. Diff output disables external diff drivers and textconv. Sensitive paths are omitted or rejected. `git_restore` is a dry run unless `confirm=true`, and write operations are denied for read-only roots.
@@ -139,6 +163,8 @@ Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no
 `run_bib` runs `biber` or `bibtex` for a `.tex`, `.aux`, or `.bcf` file inside writable `ALLOWED_DIRS`. With `tool="auto"`, it selects `biber` when `<job>.bcf` exists and falls back to `bibtex` when `<job>.aux` exists; if neither auxiliary file exists yet, it returns an error indicating that `compile_latex` should be run first. Before executing, it checks `--help` on the installed binary and applies only allowlisted flags (`--onlylog` and optional `--validate-datamodel` for `biber`; `-disable-installer` / `--disable-installer` for `bibtex` when supported) without enabling external execution features. Timeouts are capped at `110` seconds and terminate the process tree on Windows. Output is summarized from the `.blg` file into bounded `errors` (max 30), `warnings` (max 30), `missing_citations`, counts, and `log_path` rather than returning the full `.blg` contents.
 
 ## Async jobs and local audio transcription
+
+`compile_latex` and `run_node_cmd` default to `async_mode=false`. With `async_mode=true`, they validate inputs and return `job_id`, `job_type` and `status` when queued. Node commands always preview until `confirm=true`. LaTeX accepts an explicit `timeout_seconds` of up to 300 seconds in background mode and 110 seconds synchronously. Use `job_status(job_id)` to poll, `job_result(job_id)` to read the structured command output in `result`, and `job_cancel(job_id)` to cancel.
 
 Heavy operations can run asynchronously through the internal job manager stored under `.jobs/`, outside `ALLOWED_DIRS` and `READ_ONLY_DIRS` (ignored by Git). Concurrency is capped by `JOB_MAX_CONCURRENT` (default `1`), finished jobs are pruned after `JOB_TTL_HOURS` (default `24`), and `job_cancel` terminates the tracked worker process tree on Windows. Poll progress with `job_status(job_id)` and retrieve large outputs in chunks with `job_result(job_id, offset=0, limit=15000)`.
 
@@ -201,6 +227,15 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `read_file` | Reads text, optionally selecting a line range and adding line numbers |
 | `write_file` | Creates or overwrites a UTF-8 text file |
 | `edit_file` | Replaces text in a file |
+| `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
+| `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |
+| `download_file` | Previews or confirms an atomic download and returns SHA-256 |
+| `archive_zip` | Creates a ZIP from allowed sources |
+| `extract_zip` | Previews entries and conflicts before extraction |
+| `render_pdf_page` | Renders selected pages as PNG files |
+| `inspect_image` | Reports image dimensions and metadata presence |
+| `optimize_image` | Crops, resizes and converts an image |
+| `run_node_cmd` | Previews or runs restricted Node commands synchronously or in a job |
 | `search_files` | Searches file names or contents |
 | `get_tree` | Displays a directory tree with depth and entry limits |
 | `get_file_info` | Returns a file's type, size, modification time, and line count |
@@ -221,7 +256,8 @@ The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not
 | `git_restore` | Previews or confirms restoring selected repository paths |
 | `system_resources` | Reports memory, swap, allowed-drive space, and OCR worker status |
 | `job_status` | Returns async job status, timestamps, progress, and error summary |
-| `job_result` | Returns paginated text output for a completed async job |
+| `git_commit` | Previews or confirms a local commit of selected changes |
+| `job_result` | Returns structured command output or paginated transcription text |
 | `job_cancel` | Cancels a queued or running async job and stops its worker tree |
 | `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
 

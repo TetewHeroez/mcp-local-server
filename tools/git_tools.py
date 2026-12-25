@@ -43,6 +43,7 @@ def _minimal_git_environment() -> dict[str, str]:
     }
     environment["GIT_CONFIG_NOSYSTEM"] = "1"
     environment["GIT_CONFIG_GLOBAL"] = _null_device()
+    environment["GIT_TERMINAL_PROMPT"] = "0"
     return environment
 
 
@@ -507,6 +508,124 @@ def git_restore(
     }
 
 
+def _commit_path(root: Path, value: str) -> str:
+    if not isinstance(value, str) or not value.strip() or value.startswith("-"):
+        raise ValueError("Git paths must be non-empty and must not start with '-'.")
+    requested = Path(value)
+    candidate = requested if requested.is_absolute() else root / requested
+    if not candidate.is_relative_to(root) or ".." in requested.parts:
+        raise PermissionError("Git path is outside the repository.")
+    for part in candidate.relative_to(root).parts:
+        ensure_not_sensitive(Path(part))
+        if part.casefold() == ".git":
+            raise PermissionError("Direct access to Git metadata is denied.")
+    resolved = resolve_safe_path(str(candidate), require_writable=True)
+    ensure_not_git_metadata(resolved)
+    if candidate != resolved or candidate.is_symlink():
+        raise PermissionError("Git commit paths cannot traverse symbolic links.")
+    return candidate.relative_to(root).as_posix()
+
+
+def _commit_candidates(root: Path, paths: list[str]) -> tuple[list[str], list[str]]:
+    selected = [Path(_commit_path(root, path)) for path in paths]
+    # Keep names hidden by git_status in the preflight and treat renames as
+    # separate deletions/additions so both sides pass the same checks.
+    status = _git_command(root, [
+        "--no-optional-locks", "status", "--porcelain=v1", "-z",
+        "--no-renames", "--untracked-files=all",
+    ])
+    files = []
+    to_stage = []
+    for record in status.split("\0"):
+        if not record:
+            continue
+        code, name = record[:2], record[3:]
+        if "U" in code or code in {"AA", "DD"}:
+            raise GitCommandError("Resolve merge conflicts before committing.")
+        included = not selected or any(Path(name).is_relative_to(path) for path in selected)
+        if not included and code[0] in {" ", "?"}:
+            continue
+        if _commit_path(root, name) != name:
+            raise PermissionError("Git reported a non-canonical path.")
+        if not included:
+            raise GitCommandError("Other paths are staged outside the selection.")
+        files.append(name)
+        if code[1] != " ":
+            to_stage.append(f":(literal){name}")
+    return files, to_stage
+
+
+def _require_local_identity(root: Path) -> None:
+    for key in ("user.name", "user.email"):
+        try:
+            value = _git_command(root, ["config", "--local", "--no-includes", "--get", key])
+        except GitCommandError as exc:
+            raise GitCommandError(
+                "Set user.name and user.email in the local repository before committing."
+            ) from exc
+        if not value.strip():
+            raise GitCommandError(f"Set {key} in the local repository before committing.")
+
+
+def git_commit(
+    repo_path: str,
+    message: str,
+    paths: list[str] | None = None,
+    all_changes: bool = False,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    if not isinstance(message, str) or not message.strip() or "\0" in message:
+        raise ValueError("message must be non-empty and cannot contain NUL characters.")
+    if not isinstance(all_changes, bool) or not isinstance(confirm, bool):
+        raise ValueError("all_changes and confirm must be booleans.")
+    if paths is not None and (not isinstance(paths, list) or not paths):
+        raise ValueError("paths must contain at least one repository path.")
+    if bool(paths) == all_changes:
+        raise ValueError("Choose either paths or all_changes=True.")
+    target, root = _validate_repo(repo_path, require_writable=True)
+    ensure_not_sensitive(root)
+    ensure_not_sensitive(target)
+    # Linked worktrees can store their index and shared objects outside the
+    # checkout. Check both locations against the same writable roots.
+    metadata = _git_command(
+        root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+    )
+    for directory in metadata.splitlines():
+        if is_path_read_only(resolve_safe_path(directory)):
+            raise PermissionError("Git repository metadata is inside a read-only directory.")
+    files, to_stage = _commit_candidates(root, paths or [])
+    branch = _git_command(root, ["branch", "--show-current"]).strip() or "(detached)"
+    result = {
+        "confirmed": confirm,
+        "committed": False,
+        "branch": branch,
+        "files_to_commit": files,
+        "message": message,
+    }
+    if not confirm or not files:
+        return result
+    _require_local_identity(root)
+    if to_stage:
+        _git_command(root, ["add", "-A", "--", *to_stage])
+    staged = _git_command(root, [
+        "diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv",
+        "--name-only", "-z", "--",
+    ])
+    staged_paths = [name for name in staged.split("\0") if name]
+    if not set(staged_paths).issubset(files):
+        raise GitCommandError("The index changed during staging. Review staged paths and retry.")
+    if not staged_paths:
+        return {**result, "files_to_commit": []}
+    summary = _git_command(root, ["commit", "--no-gpg-sign", "-m", message, "--"])
+    return {
+        **result,
+        "committed": True,
+        "files_to_commit": staged_paths,
+        "commit_hash": _git_command(root, ["rev-parse", "--verify", "HEAD"]).strip(),
+        "summary": summary.strip()[:2000],
+    }
+
+
 def register_git_tools(mcp: FastMCP) -> None:
     mcp.tool(description="Return a bounded structured Git status for an allowed repository")(
         git_status
@@ -519,4 +638,7 @@ def register_git_tools(mcp: FastMCP) -> None:
     )
     mcp.tool(description="Preview or confirm restoring selected paths in an allowed Git repository")(
         git_restore
+    )
+    mcp.tool(description="Preview or confirm a local Git commit of selected or all changes")(
+        git_commit
     )

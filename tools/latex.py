@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import threading
 import time
+from _thread import LockType
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +25,7 @@ from config import (
     is_path_read_only,
 )
 from security import ensure_not_sensitive, resolve_safe_path
+from tools.jobs import JobContext, get_job_manager, track_worker
 
 LatexEngine = Literal["auto", "lualatex", "xelatex", "pdflatex"]
 
@@ -57,9 +59,24 @@ _AUXILIARY_SUFFIXES = (
 )
 
 
-def _engine_info(binary: str, deadline: float) -> tuple[str, str, str]:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0 or not _ENGINE_INFO_LOCK.acquire(timeout=remaining):
+def _acquire_until(
+    lock: LockType | threading.BoundedSemaphore,
+    deadline: float,
+    context: JobContext | None,
+) -> bool:
+    while (remaining := deadline - time.monotonic()) > 0:
+        if context is None:
+            return lock.acquire(timeout=remaining)
+        context.check_cancelled()
+        if lock.acquire(timeout=min(0.1, remaining)):
+            return True
+    return False
+
+
+def _engine_info(
+    binary: str, deadline: float, context: JobContext | None = None,
+) -> tuple[str, str, str]:
+    if not _acquire_until(_ENGINE_INFO_LOCK, deadline, context):
         raise subprocess.TimeoutExpired(binary, 0)
     try:
         cached_info = _ENGINE_INFO_CACHE.get(binary)
@@ -68,18 +85,11 @@ def _engine_info(binary: str, deadline: float) -> tuple[str, str, str]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(binary, 0)
-        version_result = subprocess.run(
-            [binary, "--version"],
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=min(10, remaining),
-            check=False,
+        returncode, stdout, stderr = _run_bounded_command(
+            [binary, "--version"], cwd=None, timeout=min(10, remaining), context=context,
         )
-        version_text = "\n".join((version_result.stdout, version_result.stderr)).strip()
-        if version_result.returncode != 0:
+        version_text = "\n".join((stdout, stderr)).strip()
+        if returncode != 0:
             raise RuntimeError(
                 f"Could not identify LaTeX distribution: {version_text[:500]}"
             )
@@ -93,17 +103,10 @@ def _engine_info(binary: str, deadline: float) -> tuple[str, str, str]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(binary, 0)
-        help_result = subprocess.run(
-            [binary, "--help"],
-            shell=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=min(10, remaining),
-            check=False,
+        _, stdout, stderr = _run_bounded_command(
+            [binary, "--help"], cwd=None, timeout=min(10, remaining), context=context,
         )
-        help_text = "\n".join((help_result.stdout, help_result.stderr))
+        help_text = "\n".join((stdout, stderr))
         info = version_text[:1000], detected_distro, help_text
         _ENGINE_INFO_CACHE[binary] = info
         return info
@@ -445,22 +448,23 @@ def _result(
     }
 
 
-def _compile_sync(
+def _validate_compile(
     file_path: str,
     engine: str,
     runs: str | int,
     output_dir: str | None,
     clean_aux: bool,
     timeout_seconds: int | None,
-    synctex: bool = True,
-) -> dict[str, Any]:
-    started_at = time.monotonic()
+    synctex: bool,
+    async_mode: bool,
+) -> tuple[Path, Path, str, int]:
+    max_timeout = 300 if async_mode else 110
     timeout = LATEX_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
-        raise ValueError("timeout_seconds must be an integer between 1 and 110.")
-    if timeout_seconds is not None and timeout > 110:
-        raise ValueError("timeout_seconds must be an integer between 1 and 110.")
-    effective_timeout = min(timeout, 110)
+    if (
+        isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1
+        or (timeout_seconds is not None and timeout > max_timeout)
+    ):
+        raise ValueError(f"timeout_seconds must be an integer between 1 and {max_timeout}.")
     if not isinstance(clean_aux, bool):
         raise ValueError("clean_aux must be a boolean.")
     if not isinstance(synctex, bool):
@@ -471,6 +475,8 @@ def _compile_sync(
         raise ValueError("runs must be 'auto' or an integer between 1 and 3.")
     if not 1 <= LATEX_MAX_RUNS <= 3:
         raise ValueError("LATEX_MAX_RUNS must be between 1 and 3.")
+    if LATEX_DISTRO not in {"auto", "miktex", "texlive"}:
+        raise ValueError("LATEX_DISTRO must be 'auto', 'miktex', or 'texlive'.")
     target, output = _validate_paths(file_path, output_dir)
     selected_engine = _choose_engine(target, engine)
     pdf_path = output / f"{target.stem}.pdf"
@@ -484,6 +490,26 @@ def _compile_sync(
     )
     for generated in generated_paths:
         _safe_output_file(generated)
+    return target, output, selected_engine, min(timeout, max_timeout)
+
+
+def _compile_sync(
+    file_path: str,
+    engine: str,
+    runs: str | int,
+    output_dir: str | None,
+    clean_aux: bool,
+    timeout_seconds: int | None,
+    synctex: bool = True,
+    context: JobContext | None = None,
+) -> dict[str, Any]:
+    started_at = time.monotonic()
+    target, output, selected_engine, effective_timeout = _validate_compile(
+        file_path, engine, runs, output_dir, clean_aux, timeout_seconds, synctex,
+        async_mode=context is not None,
+    )
+    pdf_path = output / f"{target.stem}.pdf"
+    log_path = output / f"{target.stem}.log"
     binary = _locate_engine(selected_engine)
     if binary is None:
         message = (
@@ -503,12 +529,11 @@ def _compile_sync(
             0,
             1,
         )
-    if LATEX_DISTRO not in {"auto", "miktex", "texlive"}:
-        raise ValueError("LATEX_DISTRO must be 'auto', 'miktex', or 'texlive'.")
     try:
         _, detected_distro, help_text = _engine_info(
             binary,
             started_at + effective_timeout,
+            context,
         )
     except subprocess.TimeoutExpired:
         return _result(
@@ -578,7 +603,7 @@ def _compile_sync(
             0,
             1,
         )
-    if not _COMPILE_LOCK.acquire(timeout=remaining):
+    if not _acquire_until(_COMPILE_LOCK, started_at + effective_timeout, context):
         return _result(
             "timeout",
             selected_engine,
@@ -598,6 +623,8 @@ def _compile_sync(
     try:
         max_runs = LATEX_MAX_RUNS if runs == "auto" else runs
         for _ in range(max_runs):
+            if context is not None:
+                context.check_cancelled()
             remaining = effective_timeout - (time.monotonic() - started_at)
             if remaining <= 0:
                 process_timeout = True
@@ -632,7 +659,8 @@ def _compile_sync(
                 )
             runs_executed += 1
             try:
-                process.wait(timeout=remaining)
+                with track_worker(context, process.pid):
+                    process.wait(timeout=remaining)
             except subprocess.TimeoutExpired:
                 process_timeout = True
                 _terminate_process_tree(process)
@@ -689,19 +717,28 @@ async def compile_latex(
     clean_aux: bool = False,
     timeout_seconds: int | None = None,
     synctex: bool = True,
+    async_mode: bool = False,
 ) -> dict[str, Any]:
     if engine not in {"auto", "lualatex", "xelatex", "pdflatex"}:
         raise ValueError("engine must be 'auto', 'lualatex', 'xelatex', or 'pdflatex'.")
-    return await asyncio.to_thread(
-        _compile_sync,
-        file_path,
-        engine,
-        runs,
-        output_dir,
-        clean_aux,
-        timeout_seconds,
-        synctex,
+    if not isinstance(async_mode, bool):
+        raise ValueError("async_mode must be a boolean.")
+    inputs = (file_path, engine, runs, output_dir, clean_aux, timeout_seconds, synctex)
+    if not async_mode:
+        return await asyncio.to_thread(_compile_sync, *inputs)
+
+    target, output, selected_engine, timeout = await asyncio.to_thread(
+        _validate_compile, *inputs, async_mode=True,
     )
+
+    def runner(context: JobContext) -> dict[str, Any]:
+        # Revalidate the resolved paths before executing a queued compilation.
+        return _compile_sync(
+            str(target), selected_engine, runs, str(output), clean_aux, timeout, synctex, context,
+        )
+
+    job = get_job_manager().submit("compile_latex", runner)
+    return {"job_id": job["job_id"], "job_type": job["type"], "status": job["status"]}
 
 
 BibTool = Literal["auto", "biber", "bibtex"]
@@ -750,7 +787,10 @@ def _run_bounded_command(
     cwd: Path | None,
     timeout: float,
     capture_output: bool = True,
+    context: JobContext | None = None,
 ) -> tuple[int, str, str]:
+    if context is not None:
+        context.check_cancelled()
     stdout_target = subprocess.PIPE if capture_output else subprocess.DEVNULL
     stderr_target = subprocess.PIPE if capture_output else subprocess.DEVNULL
     process = subprocess.Popen(
@@ -766,7 +806,8 @@ def _run_bounded_command(
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
+        with track_worker(context, process.pid):
+            stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _terminate_process_tree(process)
         if process.stdout is not None:
@@ -1602,7 +1643,8 @@ def register_latex_tools(mcp: FastMCP) -> None:
     mcp.tool(
         description=(
             "Compile a trusted .tex document inside allowed writable directories "
-            "with shell escape disabled and return structured PDF and log diagnostics"
+            "with shell escape disabled and return structured PDF and log diagnostics. "
+            "Use async_mode for background jobs up to 300 seconds"
         )
     )(compile_latex)
     mcp.tool(
