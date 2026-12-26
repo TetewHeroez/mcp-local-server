@@ -47,6 +47,18 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.connect.side_effect = streams
         return writers
 
+    async def test_api_transport_sends_json_once_without_following_redirects(self) -> None:
+        writer, = self.respond(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\n\r\n")
+        body = b'{"title":"Paper"}'
+        async with web._get(URL, method="PATCH", body=body, headers={"Content-Type": "application/json"}) as result:
+            self.assertEqual(result[0], 307)
+        request = b"".join(call.args[0] for call in writer.write.call_args_list)
+        self.assertTrue(request.startswith(b"PATCH /start HTTP/1.1\r\n"))
+        self.assertIn(b"content-length: " + str(len(body)).encode() + b"\r\n", request.lower())
+        self.assertEqual(request.split(b"\r\n\r\n", 1)[1], body)
+        self.connect.assert_awaited_once()
+        writer.close.assert_called_once()
+
     async def test_invalid_urls_are_denied_before_dns(self) -> None:
         for url in (
             "file:///test", "ftp://source.invalid/", "gopher://source.invalid/",

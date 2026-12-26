@@ -1,4 +1,6 @@
 .env
+.mendeley_tokens.json
+*mendeley*token*
 .venv/
 __pycache__/
 *.pyc

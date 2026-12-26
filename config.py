@@ -19,6 +19,15 @@ def tool_enabled(name: str) -> bool:
     raise ValueError(f"Invalid {name}: expected 1/0, true/false, yes/no or on/off.")
 
 
+def mendeley_credentials() -> tuple[str, str]:
+    return os.getenv("MENDELEY_CLIENT_ID", "").strip(), os.getenv("MENDELEY_CLIENT_SECRET", "").strip()
+
+
+def mendeley_token_path() -> Path:
+    value = os.getenv("MENDELEY_TOKEN_PATH", "").strip() or ".mendeley_tokens.json"
+    return Path(os.path.abspath(BASE_DIR / Path(value).expanduser()))
+
+
 def _load_settings() -> dict:
     try:
         with SETTINGS_FILE.open("rb") as handle:
@@ -158,6 +167,8 @@ WHISPER_WORKER_IDLE_SECONDS = _setting_float(
     "whisper", "worker_idle_seconds", "WHISPER_WORKER_IDLE_SECONDS", 60.0
 )
 SENSITIVE_FILE_PATTERNS = (
+    ".mendeley_tokens.json",
+    "*mendeley*token*",
     ".env",
     ".env.*",
     "*.pem",

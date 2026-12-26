@@ -30,9 +30,14 @@ BASE = {
     "inspect_image", "optimize_image", "archive_zip", "extract_zip", "fetch_url", "download_file",
     "run_node_cmd", "git_status", "git_diff", "git_log", "git_restore", "git_commit",
     "system_resources", "job_status", "job_result", "job_cancel", "transcribe_audio",
+    "fetch_citation",
 }
 WORD = {"read_docx", "edit_docx", "create_docx"}
-LATEX = {"compile_latex", "check_latex", "run_bib"}
+LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
+MENDELEY = {
+    "mendeley_list_folders", "mendeley_create_folder", "mendeley_search_library",
+    "mendeley_add_document", "mendeley_update_document", "mendeley_audit_docx",
+}
 
 
 class ToolRegistrationTests(unittest.TestCase):
@@ -40,6 +45,8 @@ class ToolRegistrationTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("ENABLE_WORD_TOOLS", None)
         os.environ.pop("ENABLE_LATEX_TOOLS", None)
+        os.environ.pop("MENDELEY_CLIENT_ID", None)
+        os.environ.pop("MENDELEY_CLIENT_SECRET", None)
 
     def registered(self) -> set[str]:
         registry = ToolRegistry()
@@ -48,6 +55,25 @@ class ToolRegistrationTests(unittest.TestCase):
 
     def test_default_profile(self) -> None:
         self.assertEqual(self.registered(), BASE)
+
+    def test_word_alone_skips_mendeley_import_until_both_credentials_are_set(self) -> None:
+        os.environ["ENABLE_WORD_TOOLS"] = "true"
+        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley_client": None}):
+            for client_id, secret in (("", ""), ("sample", "  "), (" ", "fixture")):
+                with self.subTest(client_id=client_id):
+                    os.environ.update(MENDELEY_CLIENT_ID=client_id, MENDELEY_CLIENT_SECRET=secret)
+                    self.assertEqual(self.registered(), BASE | WORD)
+
+    @patch.dict(os.environ, MENDELEY_CLIENT_ID="sample", MENDELEY_CLIENT_SECRET="fixture")
+    def test_mendeley_follows_word_with_credentials_before_first_login(self) -> None:
+        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley_client": None}):
+            self.assertEqual(self.registered(), BASE)
+            os.environ["ENABLE_LATEX_TOOLS"] = "true"
+            self.assertEqual(self.registered(), BASE | LATEX)
+        os.environ.update(ENABLE_WORD_TOOLS="true", ENABLE_LATEX_TOOLS="false")
+        self.assertEqual(self.registered(), BASE | MENDELEY | WORD)
+        os.environ["ENABLE_LATEX_TOOLS"] = "true"
+        self.assertEqual(self.registered(), BASE | MENDELEY | WORD | LATEX)
 
     @patch("install.find_spec", return_value=object())
     def test_installer_and_registry_share_dotenv_flags(self, find_spec) -> None:
@@ -92,6 +118,7 @@ class ToolRegistrationTests(unittest.TestCase):
                     expected.update(LATEX)
                 else:
                     missing["tools.latex.compiler"] = None
+                    missing["tools.latex.references"] = None
                 with patch.dict(sys.modules, missing):
                     self.assertEqual(self.registered(), expected)
 

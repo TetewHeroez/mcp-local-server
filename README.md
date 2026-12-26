@@ -1,144 +1,72 @@
 # MCP Local Server
 
-A Windows-focused [FastMCP](https://github.com/jlowin/fastmcp) server for managing local files through clients that support the Model Context Protocol (MCP). The project provides an HTTP MCP server and a local web UI.
+MCP Local Server lets an AI client work with files on a Windows computer through the Model Context Protocol (MCP). A client can search a project, read scanned papers, check a bibliography, or prepare a Word edit for review. The server runs on the computer that holds the files. You choose which directories it can access and which ones are read-only.
 
-MCP tools are restricted to directories listed in `ALLOWED_DIRS`. Roots listed in `READ_ONLY_DIRS` and all their descendants are read-only. Sensitive file patterns are blocked, direct write/edit/delete access to Git `.git` metadata is denied, text reads are limited to 2 MB, and `read_pdf` accepts up to 20 PDF pages per request while limiting OCR to a smaller configurable batch.
+**[Installation and first run → TUTORIAL.md](TUTORIAL.md)** · [Tool catalog](#mcp-tools) · [Workflow examples](#workflow-examples) · [Security and data flow](#security-and-data-flow) · [Project structure](#project-structure)
 
-## Features
+## What you can do
 
-- 41 MCP tools for local files, Word documents, Git, PDFs, images, ZIP archives, public web access, system resources, controlled LaTeX workflows, async jobs, and local audio transcription.
-- A local web UI for browsing and managing allowed directories.
-- Cloudflare Named Tunnel and PM2 deployment for remote MCP access and process management.
+| Goal | Start here | What to check |
+| --- | --- | --- |
+| Find and revise project files | [File operations](#file-operations) | Search results, write permissions, batch preview and Git diff |
+| Read a scan or process figures | [PDF, images and ZIP files](#pdf-images-and-zip-files) · [OCR](#ocr-for-scanned-pdfs) | Page coverage, OCR warnings and the next page cursor |
+| Format a thesis | [Word documents](#word-documents) | Heading indices, protected citations, section numbering and the edit preview |
+| Build a bibliography | [Research citations](#research-citations) · [Mendeley](#mendeley-library) | Missing references, duplicates and incomplete records |
+| Check and build a paper | [LaTeX](#compile-latex-documents) | Citation locations, compiler diagnostics and SyncTeX output |
+| Review repository changes | [Git and system tools](#git-and-system-tools) | Selected paths, staged changes and the proposed local commit |
+| Run a long task | [Jobs and transcription](#async-jobs-and-local-audio-transcription) | Progress, cancellation and paginated results |
 
-## Project structure
+## How it works
 
-`server.py` remains the PM2 entry point. Configuration, security, and tools are grouped by responsibility without creating a separate file for every tool:
+A FastMCP server exposes tools over Streamable HTTP. The client discovers the tools enabled for that server and sends structured arguments. File operations resolve paths on the **server computer**. A file on another computer has to be accessible to the server before a tool can open it.
 
-| File | Purpose |
+| Tool group | Count | Availability |
+| --- | ---: | --- |
+| Base | 36 | Every profile. Includes files, Git, PDF/OCR, images, ZIP, web access, DOI/arXiv lookup, Node, resources, jobs and audio. |
+| Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
+| LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
+| Mendeley | 6 | Word enabled with both Mendeley client credentials. Local Word editing works without a cloud account. |
+
+Base exposes 36 tools. The largest profile exposes 49. A registered tool can still need a runtime component, such as a TeX engine for compilation or Whisper for audio. The [installation profiles](TUTORIAL.md#installation-profiles) describe which dependencies are included.
+
+## Workflow examples
+
+These are prompts for an MCP client. Use paths returned by `list_allowed_dirs`. The JSON examples below show **tool arguments**, with short sample filenames for readability. Substitute absolute paths under an allowed root.
+
+- **Manuscript review:** “Read the outline of my draft. Find the Methods chapter and preview a heading change. Show any protected paragraphs and wait for my approval before saving a copy.”
+- **Literature review:** “Inspect the PDF first. Read pages 3–6, using OCR only on scans. Look up the DOI and preview the BibTeX entry. Show me any duplicate before appending it.”
+- **LaTeX review:** “Audit the citations in the main file and its chapters. List missing keys with source lines. Run the linter and wait for me to review the issues before compiling.”
+- **Code review:** “Show the working tree and the diff for my selected files. Prepare a local commit preview and stop before committing.”
+
+### When a tool changes data
+
+| Operation | What happens on the first call |
 | --- | --- |
-| `server.py` | Initializes FastMCP, registers tools, and starts the server |
-| `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
-| `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
-| `tools/__init__.py` | Registers the base tools and loads enabled Word and LaTeX groups |
-| `tools/word/` | Word document reads, editing and creation in `docx.py` |
-| `tools/latex/` | Compilation, linting and bibliography commands in `compiler.py` |
-| `tools/git/` | Local Git operations in `repository.py` |
-| `tools/pdf/` | PDF extraction and rendering in `reader.py`, OCR subprocess in `ocr_worker.py` |
-| `tools/filesystem/` | File operations, search, batch replacement and ZIP archives |
-| `tools/media/` | Image processing, audio transcription and the Whisper worker |
-| `tools/web/` | Public HTTP(S) text retrieval and downloads |
-| `tools/system/` | System resources, background jobs and Node commands |
-| `tools/shared/` | Shared path checks and atomic output in `safe_io.py` |
-| `ui.py`, `ui.html` | Local web UI |
-| `pyproject.toml`, `uv.lock`, `requirements*.txt` | Project metadata, locked dependencies, and pip installation profiles |
-| `.env.example` | Local configuration template |
-| `launcher.js` | Forwards process output and signals for PM2 |
-| `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
+| `edit_docx`, batch replacement, ZIP extraction, download, Git restore/commit, bibliography append and Mendeley writes | Preview by default. Inspect the affected items, then repeat with `confirm=true` to apply to the current state. |
+| `run_node_cmd` | Shows the proposed command. Confirmation permits execution, including any effects of the selected script. |
+| `create_docx`, `write_file`, `edit_file`, moves and trash | Can change files immediately. Check the destination and any overwrite options first. |
+| `read_docx`, `check_bib_refs`, `mendeley_audit_docx` | Read-only analysis of the source documents. |
 
-Create `.env` and `ecosystem.config.js` locally from their examples; both local files are ignored by Git. `launcher.js` has no additional Node.js dependencies, but PM2 must be installed globally for deployment.
+Preview and confirmation are separate calls. If a file or library changes between calls, the confirmed operation sees the newer state.
 
-## Requirements
+## Security and data flow
 
-- Windows 10/11
-- Python 3.11 through 3.13 for this project; YomiToku itself supports Python 3.10 through 3.13
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for Python environments and dependencies
-- [Node.js LTS and npm](https://nodejs.org/en/download) for PM2
-- PM2 for managing the server and tunnel processes
-- `cloudflared` for the Cloudflare Named Tunnel
+- **Files.** `ALLOWED_DIRS` defines the roots. `READ_ONLY_DIRS` protects each listed directory and all descendants. Sensitive filenames and direct changes to Git metadata are blocked. Text reads are limited to 2 MiB. The local UI can change the allowed roots, so keep it on loopback.
+- **Commands.** The server exposes specific Git, Node and LaTeX operations. Project scripts and TeX sources can execute code or access resources with the server account's privileges. Use trusted projects and a Windows account with limited permissions.
+- **Network.** File processing, DOCX editing, OCR and transcription run locally. Initial model downloads require network access. Web tools contact requested public sites. Citation lookups send identifiers to Crossref or arXiv. Mendeley tools access the authorized cloud library. Tool results, including extracted text, go to the calling MCP client.
+- **Remote access.** A random endpoint path and host checks help with routing. Anyone with endpoint access can invoke the available tools. Authenticate remote clients, keep the management UI private, and protect the job, cache and token files. See [remote access](TUTORIAL.md#remote-access-with-cloudflare).
 
-## Clone and configure
+## File operations
 
-Run these commands in PowerShell:
+`list_allowed_dirs` reports the current roots and their access modes. For a new project, narrow the search with `get_tree` and `search_files` before requesting a line range from `read_file`. Use `get_file_info` for size and modification time or `hash_file` to compare copies by SHA-256.
 
-```powershell
-git clone "https://github.com/<owner>/<repository>.git"
-Set-Location "<repository>"
-uv venv --seed
-Copy-Item .env.example .env
-npm install --global pm2
-```
+`write_file` creates or replaces UTF-8 text. For a small change, `edit_file` targets a specific string. `trash_file` sends the selected item to the Windows Recycle Bin. Directory creation, moves and copies require a writable destination. Direct changes inside Git metadata are blocked.
 
-### Installation profiles
-
-Set `ENABLE_WORD_TOOLS` and `ENABLE_LATEX_TOOLS` in `.env`. For a specific CPU or CUDA build, [install PyTorch first](#ocr-for-scanned-pdfs). Activate the environment with `.venv\Scripts\Activate.ps1`, then run the same command for every profile:
-
-```powershell
-python install.py
-```
-
-| Profile | `ENABLE_WORD_TOOLS` | `ENABLE_LATEX_TOOLS` | Python dependencies |
-| --- | --- | --- | --- |
-| Base (default) | `false` | `false` | Core tools including PDF/OCR |
-| Word-only | `true` | `false` | Base plus `python-docx` |
-| LaTeX-only | `false` | `true` | Base |
-| Full | `true` | `true` | Word plus `faster-whisper` and PyAV |
-
-Missing or blank flags default to `false` for both installation and registration. Existing process variables take priority over `.env`. Values accept `1/0`, `true/false`, `yes/no` and `on/off` in any letter case. Invalid values identify the setting. To retain both groups when upgrading, explicitly set both flags to `true`.
-
-After changing flags, rerun `python install.py`, restart the server and refresh the MCP client's tool list. Disabling a group removes it from the MCP schema. Previously installed packages stay in the environment. Filesystem, PDF/OCR, image, archive, web, Git, Node, system and job tools remain available in every profile.
-
-Word requires `python-docx`. The [LaTeX tools](#compile-latex-documents) use separately installed executables. `transcribe_audio` is registered in every profile and loads `faster-whisper` in its worker when needed. Install the Full profile for transcription.
-
-Use `uv run --no-sync` to keep the selected pip profile and PyTorch build. The locked `uv sync` workflow installs the full dependency set.
-
-Install Node.js/npm and `cloudflared` before deploying with PM2. Cloudflare's [Windows installation instructions](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) cover `cloudflared`.
-
-Edit `.env` and configure at least:
-
-- `ALLOWED_DIRS`: one or more existing directories the server may manage, separated by `;`.
-- `READ_ONLY_DIRS`: optional directories that MCP tools may read but never modify, separated by `;`. All descendants inherit read-only access. Leave empty to keep all allowed directories writable.
-- `MCP_PATH`: replace the placeholder with a random, hard-to-guess path.
-- `MCP_ALLOWED_HOSTS`: set the local hosts used by your MCP client. Add the public hostname only when using the tunnel.
-- `OCR_DEVICE`: use `auto` to select CUDA when available and CPU otherwise, or override with `cpu`, `cuda`, or `cuda:<index>`.
-- `OCR_MAX_PAGES_PER_CALL`: maximum OCR pages processed in one call; defaults to `2` and accepts values from `1` to `3`.
-- `OCR_MIN_TEXT_CHARS`: in `auto` mode, OCR pages whose extracted text contains fewer non-whitespace characters than this threshold; defaults to `20`.
-- `OCR_DEFAULT_DPI`: render resolution for OCR; defaults to `200` and is limited to `72`–`300`.
-- `OCR_DEFAULT_LITE`: use YomiToku's lighter text-recognition model by default; defaults to `true`.
-- `OCR_DEFAULT_IGNORE_RUBY`: omit detected ruby/furigana text by default; defaults to `false`.
-- `OCR_TIMEOUT_SECONDS`: OCR time budget per `read_pdf` call; defaults to `90` seconds. A late out-of-memory failure can add up to `30` seconds for the fallback attempt.
-- `OCR_MODE`: use `full` for YomiToku `DocumentAnalyzer` or `ocr_only` for its two-model text detector and recognizer; defaults to `full`.
-- `OCR_MAX_BATCH_SIZE`: hard cap for recognizer batches; defaults to `16`, below YomiToku's default of `64`.
-- `OCR_WIDTH_BUDGET`: dynamic-width recognizer batch budget; defaults to `4000`, below YomiToku's default of `8000`.
-- `OCR_NUM_WORKERS`: recognizer crop-loading workers; defaults to `1`.
-- `OCR_DETECTOR_LIMIT_SIZE`: optional YomiToku text detector `data.limit_size` override; leave empty to use its model default.
-- `OCR_WORKER_IDLE_SECONDS`: shut down the OCR subprocess after this many idle seconds; defaults to `120`.
-- `OCR_WORKER_MAX_PAGES`: recycle the OCR subprocess after this many successful pages; defaults to `5`.
-- `OCR_WORKER_MAX_RSS_MB`: recycle the subprocess after a page if its resident memory reaches this limit; defaults to `2048` MB. RSS monitoring uses `psutil`.
-- `OCR_CACHE_TTL_DAYS`: maximum age in days for `.ocr_cache/` entries based on last access/modification time; defaults to `30` (`0` disables age-based pruning).
-- `OCR_CACHE_MAX_MB`: maximum total size in MB for `.ocr_cache/`; defaults to `100` (`0` disables size-based pruning). When exceeded, the oldest entries are evicted down to about 80% of the quota.
-- `LATEX_DEFAULT_ENGINE`: default engine for `compile_latex` when `engine="auto"` and no valid TeX magic comment is present; defaults to `lualatex`.
-- `LATEX_BIN_DIR`: optional directory containing the LaTeX engine binaries; leave empty to search `PATH`.
-- `LATEX_DISTRO`: use `auto`, `miktex`, or `texlive` to select safe engine flags; defaults to `auto` detection from the engine version.
-- `LATEX_TIMEOUT_SECONDS`: default compile timeout in seconds; defaults to `90` and is capped at `110`.
-- `LATEX_MAX_RUNS`: maximum passes for `runs="auto"`; defaults to `3` and accepts values from `1` to `3`.
-- `CHKTEX_IGNORE_WARNINGS`: optional comma- or space-separated `chktex` warning numbers (`1`–`99`) suppressed by `check_latex`; leave empty to use `chktex` defaults.
-- `JOB_MAX_CONCURRENT`: maximum number of heavy async jobs running concurrently; defaults to `1`.
-- `JOB_TTL_HOURS`: retention period in hours for finished job metadata and outputs under `.jobs/`; defaults to `24`.
-- `WHISPER_DEVICE`: device selection for `faster-whisper` (`auto`, `cpu`, or `cuda`); defaults to `auto`.
-- `WHISPER_COMPUTE_TYPE`: CTranslate2 quantization mode (`auto` selects `int8` on CPU and `int8_float16` on CUDA); defaults to `auto`.
-- `WHISPER_MODEL`: default Whisper model (`base`, `small`, `medium`, `large-v3-turbo`, or `large-v3`); defaults to `small`.
-- `WHISPER_DEFAULT_LANGUAGE`: default spoken language code or `auto` for detection; defaults to `ja`.
-- `WHISPER_WORKER_IDLE_SECONDS`: idle timeout in seconds for the Whisper worker subprocess; defaults to `60`.
-
-Restart the MCP server after changing `.env` or application code so the new settings take effect.
-
-## OCR for scanned PDFs
-
-`read_pdf` runs OCR in a separate Python subprocess using newline-delimited JSON over standard input/output; it does not open a network port. The worker is stopped after the configured idle period, page count, or RSS threshold, so the operating system can reclaim its model memory without restarting the MCP server. Worker timeouts, crashes, and errors also terminate the child process.
-
-The default `OCR_MODE=full` uses YomiToku's `DocumentAnalyzer`. Set `OCR_MODE=ocr_only` to use only YomiToku's `OCR` text detector and recognizer when layout and table analysis are not needed. With `OCR_DEFAULT_LITE=true`, both modes use `parseq-tiny-dynw-v4` with dynamic-width batching and bucketing. The batch-size, width-budget, worker-count, and optional detector-limit settings map to YomiToku's structured model configuration.
-
-If the worker reports an out-of-memory error, `read_pdf` discards it and retries that page in a fresh worker with `OCR` mode, the lite recognizer, a smaller batch and width budget, one crop worker, and a reduced detector limit. After a successful fallback, only one OCR page is processed in that `read_pdf` call; later OCR pages are reported through the existing `truncated` and `next_start_page` fields. If fallback also fails, the warning includes summaries of both profiles. The existing path validation, sensitive-file restrictions, structured response, and `.ocr_cache` behavior are unchanged.
-
-OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
-
-The internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Use `clear_ocr_cache(max_age_days=None, dry_run=false)` to preview or remove cached entries manually.
-
-## Batch edits and local commits
+### Batch edits and local commits
 
 `search_replace_batch(dir_path, pattern, replacement, file_glob="*.txt")` previews matching lines and counts in writable UTF-8 files. Repeat with `confirm=true` to apply the current matches. The tool skips Git metadata, sensitive paths, links, binary files and files over 2 MiB. It scans up to 50 eligible files by default (maximum 200). Check `truncated` before confirming. Literal matching is case-sensitive by default. Use `case_sensitive=false` to ignore case or `is_regex=true` for regular expressions with capture references. The regex engine has a one-second matching timeout per file. Writes are atomic per file.
 
-`git_commit(repo_path, message, paths=["notes.txt"])` previews repository-relative paths. Choose either `paths` or `all_changes=true`. Review `files_to_commit` and repeat with `confirm=true` for a local commit. Configure `user.name` and `user.email` in the local repository first. Sensitive candidates and unrelated staged changes block staging. The result includes the branch, commit hash and summary. No remote push is performed.
+`git_commit(repo_path, message, paths=["notes.txt"])` previews repository-relative paths. Choose either `paths` or `all_changes=true`. Review `files_to_commit` and repeat with `confirm=true` for a local commit. Sensitive candidates and unrelated staged changes block staging. The result includes the branch, commit hash and summary. No remote push is performed.
 
 ## Word documents
 
@@ -150,7 +78,7 @@ The Word tools use `python-docx` locally and accept only `.docx` files. Convert 
 
 ### Reading long Word documents
 
-The default `read_docx(file_path)` still reads body paragraphs and full top-level table data, with headers and footers disabled. The original positional arguments `file_path`, `include_headers_footers` and `max_chars` keep their order.
+By default, `read_docx(file_path)` reads body paragraphs and full top-level table data, with headers and footers disabled.
 
 1. **Map the document.** Call `read_docx` with `{"file_path":"thesis.docx","outline_only":true}`. This selects paragraphs whose style contains `Heading`, `Title` or `Subtitle` (case-insensitive) or whose paragraph properties contain `w:outlineLvl`. Each keeps its original `index`, `style`, `align` and `text`. Tables show `table_index`, `rows`, `cols` and `header_preview`, a shortened list of first-row cell texts.
 2. **Read a chapter.** If a heading starts at index 80 and the next chapter starts at 160, request `{"file_path":"thesis.docx","start_paragraph":80,"end_paragraph":159,"include_tables":false}`. Both endpoints are inclusive. `start_paragraph` defaults to 0 and `end_paragraph` defaults to the last paragraph. The server clamps an end past the document and rejects an invalid start in a nonempty document.
@@ -377,6 +305,26 @@ Headings support levels 1–4. Paragraphs support bold, italic and left, center,
 - `inspect_image` reports dimensions, format, mode, alpha and EXIF presence. `optimize_image` crops with `crop_box=[left, top, right, bottom]`, scales down proportionally with `max_width` or `max_height`, and saves the first frame as PNG, JPEG or WebP with EXIF removed. Quality ranges from 1 to 95 for JPEG and WebP. The default destination uses the suffix `_optimized`. Set `overwrite=true` to replace existing output.
 - `archive_zip(source_paths, output_zip_path)` accepts up to 2,000 files and 250 MiB of input. Directory scans skip links, Git metadata and sensitive files. `extract_zip(zip_path, dest_dir)` previews entries and conflicts. Repeat with `confirm=true` to extract. Extraction checks paths, special files, compression ratios, a 1,000-entry limit and a 200 MiB total. Both ZIP tools require `overwrite=true` to replace files.
 
+`inspect_pdf` uses the project's PDF text extractor only; it reports pages likely to be scans without loading YomiToku or starting the OCR worker.
+
+## OCR for scanned PDFs
+
+`read_pdf` runs OCR in a separate Python subprocess using newline-delimited JSON over standard input/output; it does not open a network port. The worker is stopped after the configured idle period, page count, or RSS threshold, so the operating system can reclaim its model memory without restarting the MCP server. Worker timeouts, crashes, and errors also terminate the child process.
+
+The default `OCR_MODE=full` uses YomiToku's `DocumentAnalyzer`. Set `OCR_MODE=ocr_only` to use only YomiToku's `OCR` text detector and recognizer when layout and table analysis are not needed. With `OCR_DEFAULT_LITE=true`, both modes use `parseq-tiny-dynw-v4` with dynamic-width batching and bucketing. The batch-size, width-budget, worker-count, and optional detector-limit settings map to YomiToku's structured model configuration.
+
+If the worker reports an out-of-memory error, `read_pdf` discards it and retries that page in a fresh worker with `OCR` mode, the lite recognizer, a smaller batch and width budget, one crop worker, and a reduced detector limit. After a successful fallback, only one OCR page is processed in that `read_pdf` call; later OCR pages are reported through the existing `truncated` and `next_start_page` fields. If fallback also fails, the warning includes summaries of both profiles.
+
+OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
+
+The internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Preview entries older than seven days with `clear_ocr_cache(max_age_days=7, dry_run=true)`. Use the same age with `dry_run=false` to delete them. Omitting both arguments clears the entire cache immediately.
+
+`read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
+
+### OCR licensing
+
+YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
+
 ## Public web access
 
 `fetch_url` and `download_file` use HTTP(S) GET with a 60-second maximum timeout. Each request and up to five redirects must resolve entirely to public unicast addresses. The client connects to a validated IP and uses the hostname for TLS verification. Requests use a fixed set of headers without local cookies or credentials.
@@ -389,7 +337,61 @@ Headings support levels 1–4. Paragraphs support bold, italic and left, center,
 
 `git_status`, `git_diff`, `git_log`, and `git_restore` accept only a Git root or subdirectory inside `ALLOWED_DIRS`. Git runs with a reduced environment, system/global configuration disabled, hooks redirected to the platform null device, fsmonitor disabled, and pager fixed to `cat`. Diff output disables external diff drivers and textconv. Sensitive paths are omitted or rejected. `git_restore` is a dry run unless `confirm=true`, and write operations are denied for read-only roots.
 
-Filesystem write/edit/delete tools reject direct targets inside `.git`; deleting a directory that contains Git metadata is also denied. `system_resources` reports system-wide RAM, swap, Windows committed memory when available, and free space for drives containing allowed roots. It does not expose process lists or server environment values. `inspect_pdf` uses the project's PDF text extractor only; it reports pages likely to be scans without loading YomiToku or starting the OCR worker.
+Filesystem write/edit/delete tools reject direct targets inside `.git`; deleting a directory that contains Git metadata is also denied. `system_resources` reports system-wide RAM, swap, Windows committed memory when available, and free space for drives containing allowed roots. It does not expose process lists or server environment values.
+
+`run_node_cmd` runs a restricted selection of `npm`, `pnpm` and `npx` commands inside an allowed project. It validates the working directory, subcommand, arguments and environment, then returns a preview. Project scripts still execute with the server account's privileges. Review the package and the working directory before confirmation.
+
+## Mendeley library
+
+The six Mendeley tools share the Word profile. A local Word project can use all three DOCX tools with both Mendeley credentials blank. Once a library is authorized, clients of this server can see cloud references and request changes. See [Mendeley authorization](TUTORIAL.md#mendeley-authorization) for the browser login and token storage.
+
+### Manage references
+
+- `mendeley_list_folders()` returns IDs, parent IDs and paths such as `Thesis / Chapter 2`. Preview `mendeley_create_folder(name="Chapter 2", parent_id=...)` and check the parent. The same name under the same parent reuses the existing folder.
+- `mendeley_search_library(query="rainfall", year=2024, limit=25)` filters titles, abstracts and sources. Combine it with `folder_id`, `doi` or `author`. Set `include_annotations=true` to retrieve notes and highlights for up to ten returned papers. Collection reads use 500 items per page and stop with an error if more than ten pages are needed. A rate-limit error reports the retry delay when supplied.
+- `mendeley_add_document` accepts a DOI or a manual title. It queries the catalog for DOI metadata and sends the DOI to Crossref if key metadata is missing. Manual values take precedence. Supply `authors` as a list of display names or `"Family, Given"` strings. Before creating a record it checks the whole library for an existing DOI or normalized title and year. For a duplicate, check `existing_document_id`. With a new target folder, confirmation links the existing paper there.
+- `mendeley_update_document` takes a document ID and the fields to edit. Review `before` and `after` to see only changed fields.
+
+For each create, add or update, first call with `confirm=false` (default). Review the preview and repeat the same arguments with `confirm=true` to write. The tools work with metadata and folder membership only. PDF files stay local.
+
+### Read-only manuscript audit
+
+Call `mendeley_audit_docx(file_path="draft.docx")` with an allowed DOCX path. Optionally supply `folder_id` to restrict the library snapshot. The audit validates the ZIP package, reads Word text locally and compares `[CITE: ...]` markers against DOIs, normalized titles, unique title fragments or the first author's surname and year. Paragraph indices are zero-based in document order, including table cells. Ambiguous matches are flagged for manual review. The result reports matched and unmatched markers, modern and legacy citation counts, mixed formats, missing metadata and duplicate DOIs.
+
+The manuscript stays on disk and is never sent to Mendeley. Insert and refresh Word citations through **Mendeley Cite** in Word.
+
+## Research citations
+
+`fetch_citation` is available in Base, including Word-only installations. Supply a DOI or arXiv ID. The tool also accepts the `doi:` and `arXiv:` prefixes, DOI resolver links and arXiv abstract links. It sends the identifier to Crossref or the arXiv Atom API through the public-address checks used by `fetch_url`. The default timeout is 20 seconds (range 1–59). A lookup returns `metadata`, `cite_key` and a ready-to-paste `bibtex` entry. Omit `append_to_bib` for lookup alone.
+
+To preview a bibliography addition, use a writable path inside `ALLOWED_DIRS`:
+
+```json
+{
+  "identifier": "arXiv:2401.12345",
+  "bib_key": "Study2024",
+  "append_to_bib": "paper/references.bib",
+  "confirm": false
+}
+```
+
+Review `target_bib_path`, `bibtex` and `duplicate_found`. Repeat with `confirm=true` to recheck the file and append atomically. A duplicate key or DOI blocks the write, regardless of case. Preview leaves the file untouched, including when it does not exist yet. Omit `bib_key` to generate an alphanumeric key from the first family name, year and title. Custom keys start with an ASCII letter or digit and allow letters, digits and `_.:+-` up to 128 characters.
+
+### Audit citations before compiling
+
+With LaTeX enabled, run `check_bib_refs` on the main source. This read-only audit works in read-only roots and needs no TeX installation.
+
+```json
+{
+  "tex_path": "paper/main.tex",
+  "follow_inputs": true,
+  "max_depth": 5
+}
+```
+
+The audit follows literal `\input`, `\include` and `\subfile` references once per file. The root is depth 0. Set `follow_inputs=false` for the root alone. It discovers `\bibliography` and `\addbibresource` declarations, adding the extension when omitted. Pass `bib_paths` such as `["references.bib", "extra.bib"]` to override discovery. Relative paths in this list start at the main source folder. Inaccessible or missing inferred references appear in `skipped_files`. Explicit paths must be accessible. Each audit accepts up to 200 files, 10 MiB combined, with the usual per-file limit and a maximum depth of 20.
+
+Use `missing_in_bib` and `duplicate_bib_keys` to find source files and line numbers. `incomplete_entries` checks for an author or editor, a title and a year or date. Keys are compared case-insensitively. With `\nocite{*}`, `has_nocite_star` is true and a warning explains why `unused_in_tex` still lists entries without explicit citations. The audit reads source text directly, so paths and keys generated by expanding TeX macros require manual review.
 
 ## Compile LaTeX documents
 
@@ -397,7 +399,7 @@ By default, `compile_latex` writes `<job>.synctex.gz` alongside the PDF so you c
 
 `compile_latex` compiles a `.tex` file into a PDF only when the source and output directories are inside `ALLOWED_DIRS`, writable, and free of blacklisted sensitive filenames. It accepts an allowlisted engine, `runs="auto"` or one to three passes, an optional output directory, auxiliary-file cleanup, and a timeout. Automatic engine selection checks the first lines for `% !TeX program = ...`, then uses `LATEX_DEFAULT_ENGINE`. Automatic passes repeat only when the log requests a rerun. Results include the PDF status and size plus bounded error and warning summaries; the full log is never returned.
 
-Install [MiKTeX](https://miktex.org/download) or [TeX Live](https://www.tug.org/texlive/) on the server computer and ensure the selected engine is on `PATH`, or set `LATEX_BIN_DIR`. The server does not require LaTeX at startup: if an engine is missing or its required safety flags are unavailable, the tool reports an `unavailable` result. Concurrent compilations are limited to one. Changing `.env` settings or application code requires restarting the MCP server.
+`compile_latex` allows one active compilation at a time. Missing executables or required safety flags produce an `unavailable` result. See [TeX prerequisites](TUTORIAL.md#latex-executables).
 
 Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no-shell-escape` for TeX Live), uses non-interactive/error-stop options, and disables the LuaLaTeX socket library when supported. This prevents `\write18` system commands, but it does not sandbox TeX file access. In particular, LuaLaTeX's `io.open` remains available because `--safer` breaks common `luaotfload`/`fontspec` workflows. Compile only trusted documents in allowed directories. Packages such as `minted` that require shell escape are not supported.
 
@@ -417,262 +419,126 @@ Heavy operations can run asynchronously through the internal job manager stored 
 
 - **License**: `faster-whisper` is licensed under the **MIT License**.
 - **Audio decoding**: `faster-whisper` decodes audio via PyAV, so a separate FFmpeg installation on Windows is not required.
-- **First run**: model weights are downloaded automatically the first time a model is used.
-- **GPU libraries**: cuBLAS for CUDA 12 and cuDNN 9 are required only when running with `WHISPER_DEVICE=cuda` (or `auto` on a CUDA-capable GPU).
-- **Restart notice**: restart the MCP server after modifying `.env` or application code so updated `JOB_*` and `WHISPER_*` settings take effect.
 
 | Profile | Typical target | Notes |
 | --- | --- | --- |
 | `small` (`int8` CPU) | CPU hosts with limited RAM | Default; lower memory footprint and faster startup on CPU |
 | `large-v3-turbo` (`int8_float16` / `float16` CUDA) | CUDA GPU hosts | Higher accuracy and speed on GPU; substantially heavier on CPU/RAM |
 
-YomiToku supports Python 3.10–3.13 and is licensed under **CC BY-NC-SA 4.0**. Its free license is for non-commercial and academic use; commercial use requires a separate license. Review the [YomiToku license and commercial-use guidance](https://github.com/KotaroKinoshita/yomitoku) before enabling OCR for your use case.
-
-Choose the PyTorch build before [installing your profile](#installation-profiles). The default PyPI package source may install a CUDA-enabled PyTorch build. For CPU-only inference, install the CPU wheels into the project environment first:
-
-```powershell
-.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-.venv\Scripts\python.exe install.py
-```
-
-For CUDA inference, use the [official PyTorch installation selector](https://pytorch.org/get-started/locally/) to choose a build compatible with the installed NVIDIA driver, install that build into `.venv` first, and then install the project requirements:
-
-```powershell
-$env:PYTORCH_INDEX_URL = Read-Host "PyTorch wheel index URL from the official selector"
-.venv\Scripts\python.exe -m pip install torch torchvision --index-url $env:PYTORCH_INDEX_URL
-.venv\Scripts\python.exe install.py
-```
-
-The requirements include `yomitoku`, `pypdfium2`, `numpy`, and `psutil`; the PDF renderer processes only requested pages, and `psutil` enables OCR-worker RSS recycling and system resource reporting. `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
-
-## Run locally
-
-To test the server directly:
-
-```powershell
-uv run --no-sync python server.py
-```
-
-By default, the server listens on `127.0.0.1:8000`. The MCP endpoint is `http://127.0.0.1:8000` followed by the value of `MCP_PATH` in `.env`. Add this URL to your MCP client as an HTTP/Streamable HTTP server.
-
-To start the web UI in a separate terminal:
-
-```powershell
-uv run --no-sync python ui.py
-```
-
-The UI is available at `http://127.0.0.1:8001` by default. Keep it local; do not expose its port to the internet.
-
 ## MCP tools
+
+The first four tables list the 36 base tools. Word, Mendeley and LaTeX appear in their own groups. See [How it works](#how-it-works) for availability.
+
+### Files and search
 
 | Tool | Purpose |
 | --- | --- |
 | `list_allowed_dirs` | Lists allowed root directories and their access modes |
 | `list_directory` | Lists non-sensitive files and subdirectories |
-| `read_file` | Reads text, optionally selecting a line range and adding line numbers |
-| `write_file` | Creates or overwrites a UTF-8 text file |
-| `edit_file` | Replaces text in a file |
-| `read_docx` | Maps headings, pages through indexed paragraphs and reads selected Word tables |
-| `edit_docx` | Previews or confirms Word edits, including automatic contents, captions and lists of figures or tables |
-| `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
-| `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
-| `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |
-| `download_file` | Previews or confirms an atomic download and returns SHA-256 |
-| `archive_zip` | Creates a ZIP from allowed sources |
-| `extract_zip` | Previews entries and conflicts before extraction |
-| `render_pdf_page` | Renders selected pages as PNG files |
-| `inspect_image` | Reports image dimensions and metadata presence |
-| `optimize_image` | Crops, resizes and converts an image |
-| `run_node_cmd` | Previews or runs restricted Node commands synchronously or in a job |
 | `search_files` | Searches file names or contents |
 | `get_tree` | Displays a directory tree with depth and entry limits |
 | `get_file_info` | Returns a file's type, size, modification time, and line count |
-| `read_pdf` | Extracts text from a page range and optionally OCRs scanned pages |
-| `inspect_pdf` | Summarizes extracted text coverage per PDF page without OCR |
-| `clear_ocr_cache` | Previews or deletes expired or all entries inside `.ocr_cache/` |
+| `read_file` | Reads text, optionally selecting a line range and adding line numbers |
+| `write_file` | Creates or overwrites a UTF-8 text file |
+| `edit_file` | Replaces text in a file |
+| `search_replace_batch` | Previews or applies bounded replacements across UTF-8 files |
 | `create_directory` | Creates a directory and missing parent directories |
 | `move_file` | Moves a file between allowed directories |
 | `copy_file` | Copies a file between allowed directories |
-| `compile_latex` | Compiles a trusted `.tex` file with shell escape disabled |
-| `check_latex` | Lints a `.tex` file with `chktex` using fixed safe flags |
-| `run_bib` | Runs `biber` or `bibtex` and returns bounded `.blg` diagnostics |
 | `hash_file` | Calculates a file's SHA-256 hash |
 | `trash_file` | Moves a file or directory to the Windows Recycle Bin |
+
+### PDF, images, audio and archives
+
+| Tool | Purpose |
+| --- | --- |
+| `inspect_pdf` | Summarizes extracted text coverage per PDF page without OCR |
+| `read_pdf` | Extracts text from a page range and optionally OCRs scanned pages |
+| `render_pdf_page` | Renders selected pages as PNG files |
+| `clear_ocr_cache` | Previews or deletes expired or all entries inside `.ocr_cache/` |
+| `inspect_image` | Reports image dimensions and metadata presence |
+| `optimize_image` | Crops, resizes and converts an image |
+| `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
+| `archive_zip` | Creates a ZIP from allowed sources |
+| `extract_zip` | Previews entries and conflicts before extraction |
+
+### Web and citations
+
+| Tool | Purpose |
+| --- | --- |
+| `fetch_url` | Retrieves text or metadata from a public HTTP(S) URL |
+| `download_file` | Previews or confirms an atomic download and returns SHA-256 |
+| `fetch_citation` | Looks up DOI or arXiv metadata and previews or appends a BibTeX entry |
+
+### Git, Node and jobs
+
+| Tool | Purpose |
+| --- | --- |
 | `git_status` | Returns bounded staged, unstaged, and untracked changes |
 | `git_diff` | Returns a bounded diff with external diff and textconv disabled |
 | `git_log` | Returns recent commit metadata and optional change totals |
 | `git_restore` | Previews or confirms restoring selected repository paths |
+| `git_commit` | Previews or confirms a local commit of selected changes |
+| `run_node_cmd` | Previews or runs restricted Node commands synchronously or in a job |
 | `system_resources` | Reports memory, swap, allowed-drive space, and OCR worker status |
 | `job_status` | Returns async job status, timestamps, progress, and error summary |
-| `git_commit` | Previews or confirms a local commit of selected changes |
 | `job_result` | Returns structured command output or paginated transcription text |
 | `job_cancel` | Cancels a queued or running async job and stops its worker tree |
-| `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
 
-## Cloudflare Named Tunnel and PM2
+### Word
 
-The tunnel makes the server reachable from outside the computer. MCP tools can read and modify files in `ALLOWED_DIRS`, so **never publish the endpoint without authentication**. `host_origin_protection` and `MCP_ALLOWED_HOSTS` restrict hosts and origins, but they do not authenticate users. Protect the tunnel hostname with Cloudflare Access and restrict which users can connect. Never expose the web UI.
+| Tool | Purpose |
+| --- | --- |
+| `read_docx` | Maps headings, pages through indexed paragraphs and reads selected Word tables |
+| `edit_docx` | Previews or confirms Word edits, including automatic contents, captions and lists of figures or tables |
+| `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 
-1. Install `cloudflared`, create a Named Tunnel, and configure its hostname to forward requests to `http://127.0.0.1:8000`.
-2. Create and test the Cloudflare Access application described below before enabling remote access.
-3. Add the public hostname and any required local hosts to `MCP_ALLOWED_HOSTS` in `.env`.
-4. Ensure Node.js/npm and PM2 are installed.
-5. Copy the example configuration and update the project path, Python executable path in `.venv`, and tunnel name:
+### Mendeley
 
-   ```powershell
-   Copy-Item ecosystem.config.example.js ecosystem.config.js
-   ```
+| Tool | Purpose |
+| --- | --- |
+| `mendeley_list_folders` | Lists library folders by full path |
+| `mendeley_create_folder` | Previews or creates a folder under a parent |
+| `mendeley_search_library` | Filters references and optionally includes notes and highlights |
+| `mendeley_add_document` | Previews, deduplicates and adds a reference or links it to a folder |
+| `mendeley_update_document` | Previews and applies a metadata diff |
+| `mendeley_audit_docx` | Compares Word citation markers with library records locally |
 
-6. Start the server and tunnel with PM2:
+### LaTeX
 
-   ```powershell
-   pm2 start ecosystem.config.js
-   pm2 status
-   pm2 save
-   ```
+| Tool | Purpose |
+| --- | --- |
+| `compile_latex` | Compiles a trusted `.tex` file with shell escape disabled |
+| `check_latex` | Lints a `.tex` file with `chktex` using fixed safe flags |
+| `run_bib` | Runs `biber` or `bibtex` and returns bounded `.blg` diagnostics |
+| `check_bib_refs` | Audits citations, duplicate keys and incomplete BibTeX entries across TeX files |
 
-The deployment uses PM2 to keep the server and tunnel running. `ecosystem.config.js` contains machine-specific settings and is ignored by Git. Keep the MCP service bound to localhost behind the tunnel, and do not add the management UI port to the tunnel ingress.
+## Project structure
 
-PM2 can also restart the MCP process if its total memory exceeds a limit. This is a separate safeguard from the OCR worker's own recycling:
+`server.py` starts the MCP service. The registry in `tools/__init__.py` selects tool groups at startup. The local web UI is a separate process.
 
-```javascript
-{
-  name: "mcp-server",
-  max_memory_restart: "2G"
-}
-```
-
-Set `max_memory_restart` on the server app in the PM2 ecosystem configuration and choose a limit suitable for the host. A PM2 restart interrupts active requests; normal OCR memory recovery should be handled by the worker first.
-
-### Choose an ingress authentication method
-
-For Gemini Web at `https://gemini.google.com/customize/connectors`, use a Cloudflare Access **Self-Hosted** application with **Managed OAuth (beta)** and **Dynamic Client Registration (DCR)** enabled. Gemini Web's custom connector runs from Google's cloud and generally cannot send custom HTTP headers such as Service Token headers or join a private network such as Tailscale or WireGuard.
-
-For non-browser MCP clients, such as a CLI, VS Code, or a local agent, Service Tokens or a private network can be alternatives when that client supports custom HTTP headers or private network connectivity:
-
-- A Cloudflare Access Service Token uses the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. Store these credentials only in the client's protected secret store; do not put them in the repository or a shared configuration file.
-- Tailscale or WireGuard can provide private network access for clients that can join the same private network. Keep the MCP service inaccessible from the public network except through the intended authenticated route.
-
-These controls have different roles:
-
-- `cert.pem` is an administrative credential for the `cloudflared` CLI to manage tunnels in an account. It is not MCP client authentication.
-- A tunnel credentials `.json` file or tunnel token runs one specific tunnel. It does not authenticate MCP users.
-- HTTPS/TLS encrypts traffic in transit; it does not decide which users may access the MCP endpoint.
-- Cloudflare Access restricts who is allowed to reach the MCP endpoint.
-
-### Isolate multiple devices
-
-When running a server on more than one machine, isolate access and revocation per machine: use one tunnel, one subdomain, one `MCP_PATH`, and one Cloudflare Access application per device. Do not copy `cert.pem` to a secondary machine. Use a remotely-managed tunnel on that machine and run it using only that tunnel's token.
-
-### Create a Cloudflare Access application with Managed OAuth
-
-Install the Cloudflare CLI and authenticate:
-
-```shell
-npm install --global cf
-cf auth login
-```
-
-Create a Self-Hosted Access application with a policy limited to the intended owner. The following JSON enables Managed OAuth and DCR for the Google redirect URI patterns used by Gemini:
-
-```json
-{
-  "name": "<app-name>",
-  "domain": "<subdomain>.<domain>",
-  "type": "self_hosted",
-  "session_duration": "24h",
-  "oauth_configuration": {
-    "enabled": true,
-    "dynamic_client_registration": {
-      "enabled": true,
-      "allow_any_on_localhost": false,
-      "allow_any_on_loopback": false,
-      "allowed_uris": [
-        "https://oauth-redirect.googleusercontent.com/r/*",
-        "https://oauth-redirect-sandbox.googleusercontent.com/r/*",
-        "https://oauth-redirect-test.googleusercontent.com/r/*",
-        "https://oauth-redirect.googleusercontent.com/a/*",
-        "https://oauth-redirect-sandbox.googleusercontent.com/a/*",
-        "https://oauth-redirect-test.googleusercontent.com/a/*"
-      ]
-    }
-  },
-  "policies": [
-    {
-      "name": "Allow Owner Only",
-      "decision": "allow",
-      "precedence": 1,
-      "include": [
-        {
-          "email": {
-            "email": "<owner-email>"
-          }
-        }
-      ]
-    }
-  ]
-}
-```
-
-Test the payload using the CLI's `--dry-run` option before creating or updating the application. The `applications create` and `applications update` commands take JSON inline with `--body`; they do not accept `--body @file`. If you save a payload as a temporary JSON file, remove it after use and ensure it is not committed. Before using `applications update`, retrieve the current application with `applications get <app-id>`: update replaces the full application object, so retain every setting that should remain configured. The `cf tunnels list` command no longer uses a `--tun-types` flag.
-
-Example CLI command shapes:
-
-```shell
-cf applications create --dry-run --body '<inline-json-payload>'
-cf applications create --body '<inline-json-payload>'
-cf applications get "<app-id>"
-cf applications update "<app-id>" --body '<complete-inline-json-payload>'
-```
-
-#### Verify the OAuth endpoints
-
-Before adding the connector, verify the resource and authorization-server metadata. A request to `https://<subdomain>.<domain>/<MCP_PATH>` without a token should return HTTP `401 Unauthorized`, not a `302` redirect, and include a `Www-Authenticate` header with `Bearer realm="OAuth"` and a `resource_metadata` URL. When `MCP_PATH` is `/mcp`, this is the `/mcp` endpoint.
-
-```shell
-curl -i "https://<subdomain>.<domain>/mcp"
-curl -i "https://<subdomain>.<domain>/.well-known/cloudflare-access-protected-resource/<path>"
-curl -i "https://<team-name>.cloudflareaccess.com/.well-known/oauth-authorization-server"
-```
-
-The protected-resource metadata endpoint should return HTTP `200 OK` with OAuth resource metadata. The authorization-server metadata endpoint should return OAuth server metadata, including authorization, token, and registration endpoints. Use the actual MCP path in place of `<path>` when querying the protected-resource metadata URL.
-
-### Connect Gemini Web
-
-1. Open `https://gemini.google.com/customize/connectors` in a browser and select `+ Custom`.
-2. Enter the complete MCP URL: `https://<subdomain>.<domain>/<MCP_PATH>`.
-3. Leave Client ID and Client secret blank in Additional settings to use Dynamic Client Registration.
-4. Complete Google's account-linking screen, then complete Cloudflare Access One-time PIN verification using `<owner-email>`.
-
-Cloudflare may show a neutral message for an email address not included in the Access policy; no code is sent and access remains denied. If Access is enabled after a connector was first added without authentication, reconnecting the old entry may fail. Delete the old connector and add it again using `+ Custom`.
-
-### CLI and Windows PowerShell notes
-
-In `cf` v1.2.0, `applications create` and `applications update` accept `--body` as inline JSON, not `--body @file`. In Git Bash, a JSON file can be passed as `--body "$(cat app.json)"`. In Windows PowerShell 5.1, passing a JSON string containing spaces through the `cf.cmd` shim may strip quotes or split the argument. As an alternative, invoke the package's Node.js entry point directly with `child_process.spawnSync`, passing arguments as an array, and ensure the JSON file is UTF-8 without a BOM. Always run a dry-run first and inspect the resulting application configuration.
-
-### Optional Hardening
-
-Cloudflare Access is the primary user access control. As an additional layer, configure `cloudflared` to validate the Access JWT in `Cf-Access-Jwt-Assertion` before forwarding to the origin, or implement JWT validation in the application. For `cloudflared`, add an `originRequest.access` block under the specific hostname ingress rule in `config.yml`:
-
-```yaml
-ingress:
-  - hostname: <subdomain>.<domain>
-    service: http://127.0.0.1:8000
-    originRequest:
-      access:
-        required: true
-        teamName: <team-name>
-        audTag:
-          - <app-id>
-  - service: http_status:404
-```
-
-## Security and local files
-
-- Grant access only to directories the server needs using `ALLOWED_DIRS`. Use `READ_ONLY_DIRS` for roots that should not be modified; all their descendants are read-only. The `trash_file` tool moves items to the Windows Recycle Bin instead of permanently deleting them.
-- Sensitive files, including `.env`, private keys, and credential/token-like files, are blocked from file operations. Keep `.env` and other secrets outside allowed directories where practical.
-- There is no shell or command-execution tool. Keep the management UI bound to localhost and never expose its port through the tunnel.
-- Use a random `MCP_PATH` as an additional hard-to-guess routing layer, not as a replacement for Cloudflare Access authentication.
-- `.env` and `ecosystem.config.js` may contain private configuration. Do not commit or share them.
-- `.env.example` and `ecosystem.config.example.js` contain placeholders; copy and customize them on your own machine.
-- Run the server under a Windows account with only the permissions it needs.
+| File | Purpose |
+| --- | --- |
+| `server.py` | Initializes FastMCP, registers tools, and starts the server |
+| `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
+| `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
+| `tools/__init__.py` | Registers the base tools and loads enabled Word, LaTeX and Mendeley groups |
+| `tools/mendeley.py`, `tools/mendeley_client.py`, `tools/mendeley_audit.py` | Library operations, OAuth client and read-only manuscript comparison |
+| `scripts/mendeley_auth.py` | Local browser authorization for Mendeley |
+| `tools/word/` | Word document reads, editing and creation in `docx.py` |
+| `tools/latex/` | Compilation and bibliography commands in `compiler.py`, citation audits in `references.py` |
+| `tools/citations.py` | Crossref and arXiv metadata lookup and BibTeX previews |
+| `tools/git/` | Local Git operations in `repository.py` |
+| `tools/pdf/` | PDF extraction and rendering in `reader.py`, OCR subprocess in `ocr_worker.py` |
+| `tools/filesystem/` | File operations, search, batch replacement and ZIP archives |
+| `tools/media/` | Image processing, audio transcription and the Whisper worker |
+| `tools/web/` | Public HTTP(S) text retrieval and downloads |
+| `tools/system/` | System resources, background jobs and Node commands |
+| `tools/shared/` | Path checks and atomic output in `safe_io.py`, bibliography parsing in `bibtex.py` |
+| `ui.py`, `ui.html` | Local web UI |
+| `pyproject.toml`, `uv.lock`, `requirements*.txt` | Project metadata, locked dependencies, and pip installation profiles |
+| `.env.example` | Local configuration template |
+| `launcher.js` | Forwards process output and signals for PM2 |
+| `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
+| `install.py` | Selects Python dependencies for the Word and LaTeX profile |
+| `tests/` | Tool behavior, security boundaries, registration and integration tests |

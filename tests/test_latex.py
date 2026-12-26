@@ -10,6 +10,138 @@ from unittest.mock import patch
 import psutil
 
 from tools.latex import compiler as latex
+from tools.latex.references import check_bib_refs
+
+
+class BibReferenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temporary).resolve() / "paper"
+        self.root.mkdir()
+        self.tex = self.root / "main.tex"
+        self.enterContext(patch("security.get_allowed_dirs", return_value=[self.root]))
+        self.enterContext(patch("security.is_path_read_only", return_value=True))
+
+    def test_bib_refs_nested_sources_and_structured_diagnostics(self) -> None:
+        chapters = self.root / "chapters"
+        chapters.mkdir()
+        section = chapters / "first.tex"
+        appendix = chapters / "appendix.tex"
+        self.tex.write_text(
+            "% \\cite{ghost} \\input{ghost}\n"
+            "\\cite{Alpha, beta, Lost}\n"
+            "\\input{chapters/first}\n"
+            "\\bibliography{refs,extra.bib}\n", encoding="utf-8",
+        )
+        section.write_text(
+            "\\citep[see][p. 1]{ALPHA} % \\cite{ignored}\n"
+            "\\include{appendix.tex}\n"
+            "\\addbibresource[location=local]{../refs.bib}", encoding="utf-8",
+        )
+        appendix.write_text(
+            "\\subfile{../main}\n"
+            "50\\% \\textcite*[before]\n[after]{lost, gamma}\n"
+            "\\nocite{*}", encoding="utf-8",
+        )
+        refs = self.root / "refs.bib"
+        refs.write_text(
+            "% @book{ghost,}\n@comment{ @article{hidden,} }\n"
+            '@string{short = "Abbr."}\n@preamble{"Text"}\n'
+            '@article{alpha, AUTHOR={A}, title={Nested {one, two}}, year=2020}\n'
+            '@book(beta, editor="B, C", title="One, {Two}", date={2021-01})\n'
+            '@misc{Unused, title={ }, author={}, date=""}\n', encoding="utf-8",
+        )
+        extra = self.root / "extra.bib"
+        extra.write_text(
+            '@misc{Gamma,author={G},title={Third},year=2000}\n'
+            '@book{ALPHA,title={Again},editor={Ed},year=2018}', encoding="utf-8",
+        )
+        result = check_bib_refs(str(self.tex))
+        self.assertEqual(result["tex_files_scanned"], [str(self.tex), str(section), str(appendix)])
+        self.assertEqual(result["bib_files_scanned"], [str(refs), str(extra)])
+        self.assertEqual(result["total_cited_keys"], 4)
+        self.assertEqual(result["total_bib_entries"], 5)
+        self.assertTrue(result["has_nocite_star"])
+        self.assertIn(r"\nocite{*}", result["warnings"][0])
+        self.assertEqual(result["skipped_files"], [])
+        self.assertEqual(result["missing_in_bib"], [{
+            "key": "Lost", "locations": [{"file": str(self.tex), "line": 2}, {"file": str(appendix), "line": 2}],
+        }])
+        self.assertEqual(result["unused_in_tex"], ["Unused"])
+        self.assertEqual(result["duplicate_bib_keys"], [{
+            "key": "alpha", "locations": [{"file": str(refs), "line": 5}, {"file": str(extra), "line": 2}],
+        }])
+        self.assertEqual(result["incomplete_entries"], [{
+            "key": "Unused", "file": str(refs), "line": 7,
+            "missing_fields": ["author/editor", "title", "year/date"],
+        }])
+
+    def test_bib_refs_variants_and_explicit_bibliography(self) -> None:
+        variants = (
+            "cite", "citep", "citet", "citealp", "citealt", "citeauthor", "citeyear",
+            "autocite", "textcite", "parencite", "footcite", "fullcite", "nocite",
+        )
+        self.tex.write_text(
+            "\n".join(rf"\{command}[see][p. 2]{{key{i}}}" for i, command in enumerate(variants))
+            + "\n" + r"\\cite{ignored}\addbibresource{missing.bib}", encoding="utf-8",
+        )
+        bib = self.root / "library.bib"
+        bib.write_text("@book{key1, title={Found}}", encoding="utf-8")
+        result = check_bib_refs(str(self.tex), [bib.name, str(bib)])
+        self.assertEqual(result["total_cited_keys"], len(variants))
+        self.assertEqual(result["total_bib_entries"], 1)
+        self.assertFalse(result["has_nocite_star"])
+        self.assertEqual(result["skipped_files"], [])
+        self.assertEqual([issue["key"] for issue in result["missing_in_bib"]],
+                         [f"key{i}" for i in range(len(variants)) if i != 1])
+
+    def test_bib_refs_depth_limit_and_disabled_inputs(self) -> None:
+        self.tex.write_text(r"\cite{a}\input{child}", encoding="utf-8")
+        (self.root / "child.tex").write_text(r"\cite{b}\include{next}", encoding="utf-8")
+        (self.root / "next.tex").write_text(r"\cite{c}", encoding="utf-8")
+        self.assertEqual(check_bib_refs(str(self.tex), follow_inputs=False)["total_cited_keys"], 1)
+        self.assertEqual(check_bib_refs(str(self.tex), max_depth=0)["total_cited_keys"], 1)
+        result = check_bib_refs(str(self.tex), max_depth=1)
+        self.assertEqual(result["total_cited_keys"], 2)
+        self.assertEqual(result["skipped_files"][0]["reason"], "max_depth")
+        for depth in (-1, True, 21):
+            with self.subTest(depth=depth), self.assertRaises(ValueError):
+                check_bib_refs(str(self.tex), max_depth=depth)
+
+    def test_bib_refs_project_relative_paths_and_aggregate_limits(self) -> None:
+        folder = self.root / "section"
+        folder.mkdir()
+        self.tex.write_text(r"\input{section/start}", encoding="utf-8")
+        (folder / "start.tex").write_text(r"\input{section/end}", encoding="utf-8")
+        (folder / "end.tex").write_text(r"\cite{done}", encoding="utf-8")
+        self.assertEqual(check_bib_refs(str(self.tex))["total_cited_keys"], 1)
+        for limit in ("_MAX_FILES", "_MAX_BYTES"):
+            with self.subTest(limit=limit), patch(f"tools.latex.references.{limit}", 2):
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    check_bib_refs(str(self.tex))
+
+    def test_bib_refs_denies_explicit_paths_and_skips_unsafe_inputs(self) -> None:
+        outside = self.root.parent / "outside.tex"
+        outside.write_text(r"\cite{denied}", encoding="utf-8")
+        outside_bib = outside.with_suffix(".bib")
+        outside_bib.write_text("@article{denied,}", encoding="utf-8")
+        self.tex.write_text(
+            r"\input{../outside}\input{absent}\input{.git/hidden}\bibliography{../outside}",
+            encoding="utf-8",
+        )
+        result = check_bib_refs(str(self.tex))
+        self.assertEqual(result["total_cited_keys"], 0)
+        self.assertEqual(result["total_bib_entries"], 0)
+        self.assertEqual([item["reason"] for item in result["skipped_files"]],
+                         ["PermissionError", "FileNotFoundError", "PermissionError", "PermissionError"])
+        with self.assertRaises(PermissionError):
+            check_bib_refs(str(outside))
+        with self.assertRaises(PermissionError):
+            check_bib_refs(str(self.tex), [str(outside_bib)])
+        with self.assertRaises(PermissionError):
+            check_bib_refs(str(self.tex), [".git/metadata.bib"])
+        with self.assertRaises(ValueError):
+            check_bib_refs(str(self.tex), [str(self.tex)])
 
 
 class LatexTests(unittest.TestCase):

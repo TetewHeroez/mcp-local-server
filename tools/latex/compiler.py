@@ -25,6 +25,7 @@ from config import (
     is_path_read_only,
 )
 from security import ensure_not_sensitive, resolve_safe_path
+from tools.latex.references import check_bib_refs
 from tools.system.jobs import JobContext, get_job_manager, track_worker
 
 LatexEngine = Literal["auto", "lualatex", "xelatex", "pdflatex"]
@@ -1653,6 +1654,7 @@ def register_latex_tools(mcp: FastMCP) -> None:
             "fixed safe flags and return structured issues"
         )
     )(check_latex)
+    mcp.tool(description=check_bib_refs.__doc__)(check_bib_refs)
     mcp.tool(
         description=(
             "Run biber or bibtex for a .tex, .aux, or .bcf file inside allowed "

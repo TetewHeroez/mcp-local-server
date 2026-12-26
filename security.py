@@ -6,6 +6,7 @@ from config import (
     SENSITIVE_FILE_PATTERNS,
     get_allowed_dirs,
     is_path_read_only,
+    mendeley_token_path,
 )
 
 
@@ -33,7 +34,10 @@ def resolve_safe_path(
 
 def is_sensitive_path(target: Path) -> bool:
     filename = target.name.lower()
-    return any(fnmatch.fnmatchcase(filename, pattern) for pattern in SENSITIVE_FILE_PATTERNS)
+    if any(fnmatch.fnmatchcase(filename, pattern) for pattern in SENSITIVE_FILE_PATTERNS):
+        return True
+    # A custom token filename also needs protection inside a managed directory.
+    return target.absolute() == mendeley_token_path()
 
 
 def ensure_not_sensitive(target: Path) -> None:

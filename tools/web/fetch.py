@@ -101,7 +101,10 @@ async def _events(reader: asyncio.StreamReader, connection: h11.Connection):
 
 
 @asynccontextmanager
-async def _get(url: str):
+async def _get(
+    url: str, *, accept: str | None = None, method: str = "GET",
+    body: bytes = b"", headers: dict[str, str] | None = None,
+):
     host, port, addresses = await _resolve(url)
     parts = urlsplit(url)
     tls = parts.scheme == "https"
@@ -125,31 +128,40 @@ async def _get(url: str):
                 raise
     try:
         connection = h11.Connection(h11.CLIENT, max_incomplete_event_size=65536)
-        request = h11.Request(method="GET", target=path, headers=[
-            ("Host", authority), ("User-Agent", "HTTP-Client/1.0"),
+        request_headers = [
+            ("Host", authority), ("User-Agent", "MCP-Citation/1.0" if accept else "HTTP-Client/1.0"),
             ("Accept-Encoding", "identity"), ("Connection", "close"),
-        ])
+        ]
+        if accept:
+            request_headers.append(("Accept", accept))
+        if headers:
+            request_headers.extend(headers.items())
+        if body:
+            request_headers.append(("Content-Length", str(len(body))))
+        request = h11.Request(method=method, target=path, headers=request_headers)
         writer.write(connection.send(request))
+        if body:
+            writer.write(connection.send(h11.Data(data=body)))
         writer.write(connection.send(h11.EndOfMessage()))
         await writer.drain()
         events = _events(reader, connection)
         response = await anext(events)
         if not isinstance(response, h11.Response):
             raise ValueError("Missing HTTP response headers.")
-        headers = Message()
+        response_headers = Message()
         for key, value in response.headers:
-            headers[key.decode("ascii")] = value.decode("latin-1")
-        yield response.status_code, headers, events
+            response_headers[key.decode("ascii")] = value.decode("latin-1")
+        yield response.status_code, response_headers, events
     finally:
         writer.close()
 
 
 @asynccontextmanager
-async def _response(url: str):
+async def _response(url: str, *, accept: str | None = None):
     current = url
     redirects = []
     for hop in range(6):
-        async with _get(current) as (status, headers, events):
+        async with _get(current, accept=accept) as (status, headers, events):
             if status in _REDIRECTS:
                 if hop == 5 or not headers.get("location"):
                     raise ValueError("Too many redirects or missing Location.")
@@ -178,6 +190,19 @@ async def _chunks(events, length: int | None, limit: int):
         if size > limit:
             raise ValueError("Response exceeds the byte limit.")
         yield event.data
+
+
+async def fetch_metadata(url: str, accept: str) -> bytes:
+    """Read a bounded API response using the same DNS and redirect checks as fetch_url."""
+    async with _response(url, accept=accept) as (metadata, headers, events):
+        if metadata["status_code"] != 200:
+            raise ValueError(f"Citation service returned HTTP {metadata['status_code']}.")
+        if headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Unsupported citation response encoding.")
+        body = bytearray()
+        async for chunk in _chunks(events, metadata["content_length"], _FETCH_LIMIT):
+            body.extend(chunk)
+        return bytes(body)
 
 
 async def fetch_url(
