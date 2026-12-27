@@ -11,6 +11,7 @@ MCP Local Server lets an AI client work with files on a Windows computer through
 | Find and revise project files | [File operations](#file-operations) | Search results, write permissions, batch preview and Git diff |
 | Read a scan or process figures | [PDF, images and ZIP files](#pdf-images-and-zip-files) · [OCR](#ocr-for-scanned-pdfs) | Page coverage, OCR warnings and the next page cursor |
 | Format a thesis | [Word documents](#word-documents) | Heading indices, protected citations, section numbering and the edit preview |
+| Fill a slide template | [PowerPoint presentations](#powerpoint-presentations) | Layout placeholders, shape IDs, overflow warnings and the edit preview |
 | Build a bibliography | [Research citations](#research-citations) · [Mendeley](#mendeley-library) | Missing references, duplicates and incomplete records |
 | Check and build a paper | [LaTeX](#compile-latex-documents) | Citation locations, compiler diagnostics and SyncTeX output |
 | Review repository changes | [Git and system tools](#git-and-system-tools) | Selected paths, staged changes and the proposed local commit |
@@ -25,17 +26,18 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 | Base | 34 | Every profile. Includes files, Git, PDF text extraction and rendering, images, ZIP, web access, DOI/arXiv lookup, Node, resources, and jobs. |
 | Local AI | 2 | `ENABLE_LOCAL_AI_TOOLS=true` enables OCR in `read_pdf` and adds `clear_ocr_cache` and `transcribe_audio`. |
 | Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
+| PowerPoint | 3 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading and template editing. |
 | LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
 | Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 34 tools. The largest profile exposes 49. Local AI defaults to off (`ENABLE_LOCAL_AI_TOOLS=false`). Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+Base exposes 34 tools. The largest profile exposes 52. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`) and PowerPoint (`ENABLE_PPTX_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
 
 ## Setup in two steps
 
 1. Copy `.env.example` to `.env` on first use. Configure the workspace and `ENABLE_*` flags. See [workspace configuration](TUTORIAL.md#create-a-local-workspace).
 2. Run `.\setup.ps1` from PowerShell with uv installed. Restart MCP after changing profiles.
 
-The script maps Word and local AI to the `word` and `ai` extras in `pyproject.toml`. Exact synchronization removes unused packages from the project environment. Use `.\setup.ps1 -DryRun` to preview the selection or `.\setup.ps1 -PruneCache` to prune unused uv cache entries after a successful sync. [Profile details and CLI alternatives](TUTORIAL.md#installation-profiles).
+The script maps Word, PowerPoint and local AI to the `word`, `pptx` and `ai` extras in `pyproject.toml`. Exact synchronization removes unused packages from the project environment. Use `.\setup.ps1 -DryRun` to preview the selection or `.\setup.ps1 -PruneCache` to prune unused uv cache entries after a successful sync. [Profile details and CLI alternatives](TUTORIAL.md#installation-profiles).
 
 ## Workflow examples
 
@@ -50,10 +52,10 @@ These are prompts for an MCP client. Use paths returned by `list_allowed_dirs`. 
 
 | Operation | What happens on the first call |
 | --- | --- |
-| `edit_docx`, batch replacement, ZIP extraction, download, Git restore/commit, bibliography append and Mendeley writes | Preview by default. Inspect the affected items, then repeat with `confirm=true` to apply to the current state. |
+| `edit_docx`, `edit_pptx`, batch replacement, ZIP extraction, download, Git restore/commit, bibliography append and Mendeley writes | Preview by default. Inspect the affected items, then repeat with `confirm=true` to apply to the current state. |
 | `run_node_cmd` | Shows the proposed command. Confirmation permits execution, including any effects of the selected script. |
 | `create_docx`, `write_file`, `edit_file`, moves and trash | Can change files immediately. Check the destination and any overwrite options first. |
-| `read_docx`, `check_bib_refs`, `mendeley_audit_docx` | Read-only analysis of the source documents. |
+| `read_docx`, `inspect_pptx`, `read_pptx`, `check_bib_refs`, `mendeley_audit_docx` | Read-only analysis of the source documents. |
 
 Preview and confirmation are separate calls. If a file or library changes between calls, the confirmed operation sees the newer state.
 
@@ -61,7 +63,7 @@ Preview and confirmation are separate calls. If a file or library changes betwee
 
 - **Files.** `ALLOWED_DIRS` defines the roots. `READ_ONLY_DIRS` protects each listed directory and all descendants. Sensitive filenames and direct changes to Git metadata are blocked. Text reads are limited to 2 MiB. The local UI can change the allowed roots, so keep it on loopback.
 - **Commands.** The server exposes specific Git, Node and LaTeX operations. Project scripts and TeX sources can execute code or access resources with the server account's privileges. Use trusted projects and a Windows account with limited permissions.
-- **Network.** File processing, DOCX editing, OCR and transcription run locally. Initial model downloads require network access. Web tools contact requested public sites. Citation lookups send identifiers to Crossref or arXiv. Mendeley tools access the authorized cloud library. Tool results, including extracted text, go to the calling MCP client.
+- **Network.** File processing, DOCX/PPTX editing, OCR and transcription run locally. Initial model downloads require network access. Web tools contact requested public sites. Citation lookups send identifiers to Crossref or arXiv. Mendeley tools access the authorized cloud library. Tool results, including extracted text, go to the calling MCP client.
 - **Remote access.** A random endpoint path and host checks help with routing. Anyone with endpoint access can invoke the available tools. Authenticate remote clients, keep the management UI private, and protect the job, cache and token files. See [remote access](TUTORIAL.md#remote-access-with-cloudflare).
 
 ## File operations
@@ -307,6 +309,16 @@ Example creation:
 
 Headings support levels 1–4. Paragraphs support bold, italic and left, center, right or justified alignment. Other block types include `numbered_list` with `items`, `page_break`, and `image` with a local `path` and optional `width_inches` from 0.5 to 7.5. Supported images are PNG, JPEG, BMP, GIF and TIFF.
 
+## PowerPoint presentations
+
+The PowerPoint tools use `python-pptx` locally and accept only `.pptx` files (no LibreOffice or PowerPoint COM required). Before reading or editing, the server checks the ZIP package for corruption and limits it to 50 MiB on disk, 3,000 entries and 150 MiB uncompressed.
+
+1. Call `inspect_pptx(file_path)` on a template or deck to inspect slide dimensions, layouts, placeholder indices, shape IDs, box sizes and `estimated_max_chars` capacity heuristics.
+2. Call `read_pptx(file_path, slides="1,3-5")` to read text paragraphs with indent levels, table matrices and speaker notes for all slides or a selected range.
+3. Call `edit_pptx(source_path, output_path, operations, confirm=false)` to preview non-destructive edits against a writable copy. Review `operations_summary` and any `overflow_warnings`, then repeat with `confirm=true` to write atomically (`overwrite=true` is required to replace an existing file).
+
+Supported `edit_pptx` operations: `add_slide`, `set_text` (preserves template run formatting and enables `normAutofit` when `auto_fit_text=true`), `replace_text` (handles placeholders split across runs), `set_table`, `insert_image` (fits proportionally inside a target shape or bounding box using Pillow), `set_notes`, `delete_slide` and `reorder_slides`.
+
 ## PDF, images and ZIP files
 
 - `render_pdf_page(file_path, pages="1,3-5", output_dir=...)` uses PDFium to write or replace `<stem>_page_<N>.png` in a writable directory. The default is the source folder. It returns paths, pixel dimensions and byte counts. DPI defaults to 150 and is clamped to 72–300. The default page limit is 10 and the maximum is 20.
@@ -516,6 +528,14 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `edit_docx` | Previews or confirms Word edits, including automatic contents, captions and lists of figures or tables |
 | `create_docx` | Creates a Word document from ordered text, list, table and image blocks |
 
+### PowerPoint
+
+| Tool | Purpose |
+| --- | --- |
+| `inspect_pptx` | Inspects slide dimensions, layouts, placeholders, shape boxes and character capacity estimates |
+| `read_pptx` | Reads paragraphs (with indent levels), tables and speaker notes across all or selected slides |
+| `edit_pptx` | Previews or applies non-destructive edits to a `.pptx` copy while preserving template styles and image aspect ratios |
+
 ### Mendeley
 
 | Tool | Purpose |
@@ -545,10 +565,11 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `server.py` | Initializes FastMCP, registers tools, and starts the server |
 | `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
 | `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
-| `tools/__init__.py` | Registers the base tools and loads enabled Word, LaTeX and Mendeley groups |
+| `tools/__init__.py` | Registers the base tools and loads enabled Word, PowerPoint, LaTeX, local AI and Mendeley groups |
 | `tools/mendeley.py`, `tools/mendeley_client.py`, `tools/mendeley_audit.py` | Library operations, OAuth client and read-only manuscript comparison |
 | `scripts/mendeley_auth.py` | Local browser authorization for Mendeley |
 | `tools/word/` | Word document reads, editing and creation in `docx.py` |
+| `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py` |
 | `tools/latex/` | Compilation and bibliography commands in `compiler.py`, citation audits in `references.py` |
 | `tools/citations.py` | Crossref and arXiv metadata lookup and BibTeX previews |
 | `tools/git/` | Local Git operations in `repository.py` |

@@ -53,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     sync = ["uv", "sync"]
     if flags["ENABLE_WORD_TOOLS"]:
         sync.extend(["--extra", "word"])
+    if flags["ENABLE_PPTX_TOOLS"]:
+        sync.extend(["--extra", "pptx"])
     if flags["ENABLE_LOCAL_AI_TOOLS"]:
         sync.extend(["--extra", "ai"])
     if args.dev:

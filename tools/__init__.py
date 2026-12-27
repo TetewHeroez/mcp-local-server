@@ -18,6 +18,7 @@ from tools.web.fetch import register_web_tools
 
 def register_tools(mcp: FastMCP) -> None:
     word_enabled = tool_enabled("ENABLE_WORD_TOOLS")
+    pptx_enabled = tool_enabled("ENABLE_PPTX_TOOLS")
     latex_enabled = tool_enabled("ENABLE_LATEX_TOOLS")
     local_ai_enabled = tool_enabled("ENABLE_LOCAL_AI_TOOLS")
     mendeley_enabled = tool_enabled("ENABLE_MENDELEY_TOOLS") and all(mendeley_credentials())
@@ -31,6 +32,16 @@ def register_tools(mcp: FastMCP) -> None:
                 r"Word tools require python-docx. Run .\setup.ps1 or set ENABLE_WORD_TOOLS=false."
             )
             word_enabled = False
+    if pptx_enabled:
+        try:
+            from tools.pptx.slides import register_pptx_tools
+        except ModuleNotFoundError as exc:
+            if exc.name != "pptx":
+                raise
+            logging.getLogger(__name__).warning(
+                r"PowerPoint tools require python-pptx. Run .\setup.ps1 or set ENABLE_PPTX_TOOLS=false."
+            )
+            pptx_enabled = False
     if latex_enabled:
         from tools.latex.compiler import register_latex_tools
 
@@ -42,6 +53,8 @@ def register_tools(mcp: FastMCP) -> None:
             from tools.mendeley import register_mendeley_tools
 
             register_mendeley_tools(mcp)
+    if pptx_enabled:
+        register_pptx_tools(mcp)
     register_pdf_tools(mcp)
     register_image_tools(mcp)
     register_archive_tools(mcp)

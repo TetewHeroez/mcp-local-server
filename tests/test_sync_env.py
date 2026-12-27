@@ -28,9 +28,11 @@ class SyncEnvTests(unittest.TestCase):
             ("ENABLE_WORD_TOOLS=' Yes ' # enabled", ["word"]),
             ('export ENABLE_WORD_TOOLS = "No"# disabled', []),
             ("ENABLE_WORD_TOOLS=OFF\nENABLE_LATEX_TOOLS=on", []),
+            ("ENABLE_WORD_TOOLS=0\nENABLE_PPTX_TOOLS=true", ["pptx"]),
+            ("ENABLE_WORD_TOOLS=true\nENABLE_PPTX_TOOLS=1", ["word", "pptx"]),
             ("ENABLE_WORD_TOOLS=0\nENABLE_LOCAL_AI_TOOLS=1", ["ai"]),
-            ("ENABLE_WORD_TOOLS=true\nENABLE_LOCAL_AI_TOOLS=On\n"
-             "ENABLE_LATEX_TOOLS=yes\nENABLE_MENDELEY_TOOLS=true", ["word", "ai"]),
+            ("ENABLE_WORD_TOOLS=true\nENABLE_PPTX_TOOLS=yes\nENABLE_LOCAL_AI_TOOLS=On\n"
+             "ENABLE_LATEX_TOOLS=yes\nENABLE_MENDELEY_TOOLS=true", ["word", "pptx", "ai"]),
         ]
         for content, extras in cases:
             with self.subTest(content=content):

@@ -35,6 +35,7 @@ BASE = {
     "fetch_citation",
 }
 WORD = {"read_docx", "edit_docx", "create_docx"}
+PPTX = {"inspect_pptx", "read_pptx", "edit_pptx"}
 LOCAL_AI = {"transcribe_audio", "clear_ocr_cache"}
 LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
 MENDELEY = {
@@ -47,6 +48,7 @@ class ToolRegistrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ))
         os.environ["ENABLE_WORD_TOOLS"] = "false"
+        os.environ.pop("ENABLE_PPTX_TOOLS", None)
         os.environ.pop("ENABLE_MENDELEY_TOOLS", None)
         os.environ.pop("ENABLE_LATEX_TOOLS", None)
         os.environ.pop("ENABLE_LOCAL_AI_TOOLS", None)
@@ -60,6 +62,14 @@ class ToolRegistrationTests(unittest.TestCase):
 
             self.enterContext(patch.dict(sys.modules, {"tools.word.docx": SimpleNamespace(
                 register_docx_tools=register_docx_tools,
+            )}))
+        if find_spec("pptx") is None:
+            def register_pptx_tools(mcp):
+                for name in PPTX:
+                    mcp.tool()(type(name, (), {}))
+
+            self.enterContext(patch.dict(sys.modules, {"tools.pptx.slides": SimpleNamespace(
+                register_pptx_tools=register_pptx_tools,
             )}))
 
     def registered(self) -> set[str]:
@@ -111,6 +121,8 @@ class ToolRegistrationTests(unittest.TestCase):
             ("ENABLE_WORD_TOOLS=' Yes '", "requirements-word.txt", BASE | WORD),
             ("ENABLE_WORD_TOOLS=off\nENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
             ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements-word.txt", BASE | WORD | LATEX),
+            ("ENABLE_WORD_TOOLS=0\nENABLE_PPTX_TOOLS=true", "requirements-base.txt -r requirements-pptx.txt", BASE | PPTX),
+            ("ENABLE_WORD_TOOLS=1\nENABLE_PPTX_TOOLS=true", "requirements-word.txt -r requirements-pptx.txt", BASE | WORD | PPTX),
             ("ENABLE_WORD_TOOLS=0\nENABLE_LOCAL_AI_TOOLS=true", "requirements-base.txt -r requirements-ai.txt", BASE | LOCAL_AI),
             ("ENABLE_WORD_TOOLS=1\nENABLE_LOCAL_AI_TOOLS=yes", "requirements.txt", BASE | WORD | LOCAL_AI),
         ]
@@ -163,7 +175,13 @@ class ToolRegistrationTests(unittest.TestCase):
 
     @patch("install.find_spec", return_value=object())
     def test_invalid_flag_names_the_setting(self, find_spec) -> None:
-        for name in ("ENABLE_WORD_TOOLS", "ENABLE_LATEX_TOOLS", "ENABLE_LOCAL_AI_TOOLS", "ENABLE_MENDELEY_TOOLS"):
+        for name in (
+            "ENABLE_WORD_TOOLS",
+            "ENABLE_PPTX_TOOLS",
+            "ENABLE_LATEX_TOOLS",
+            "ENABLE_LOCAL_AI_TOOLS",
+            "ENABLE_MENDELEY_TOOLS",
+        ):
             with self.subTest(name=name), patch.dict(os.environ, {name: "sometimes"}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.registered()
@@ -175,6 +193,14 @@ class ToolRegistrationTests(unittest.TestCase):
     def test_missing_docx_reports_word_install_command(self) -> None:
         with patch.dict(sys.modules, {"docx": None}):
             sys.modules.pop("tools.word.docx", None)
+            with self.assertLogs("tools", level="WARNING") as logs:
+                self.assertEqual(self.registered(), BASE)
+            self.assertIn("setup.ps1", logs.output[0])
+
+    @patch.dict(os.environ, ENABLE_PPTX_TOOLS="true")
+    def test_missing_pptx_reports_setup_command(self) -> None:
+        with patch.dict(sys.modules, {"pptx": None}):
+            sys.modules.pop("tools.pptx.slides", None)
             with self.assertLogs("tools", level="WARNING") as logs:
                 self.assertEqual(self.registered(), BASE)
             self.assertIn("setup.ps1", logs.output[0])

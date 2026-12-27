@@ -19,14 +19,23 @@ def main() -> None:
     from config import tool_enabled
 
     word = tool_enabled("ENABLE_WORD_TOOLS")
+    pptx = tool_enabled("ENABLE_PPTX_TOOLS")
     latex = tool_enabled("ENABLE_LATEX_TOOLS")
     local_ai = tool_enabled("ENABLE_LOCAL_AI_TOOLS")
     tool_enabled("ENABLE_MENDELEY_TOOLS")
     requirements = ["requirements-word.txt" if word else "requirements-base.txt"]
+    if pptx:
+        requirements.append("requirements-pptx.txt")
     if local_ai:
-        requirements = ["requirements.txt"] if word else [*requirements, "requirements-ai.txt"]
+        if word and not pptx:
+            requirements = ["requirements.txt"]
+        else:
+            requirements.append("requirements-ai.txt")
 
-    print(f"Word={word}, LaTeX={latex}, Local AI={local_ai}. Installing {', '.join(requirements)}", flush=True)
+    print(
+        f"Word={word}, PPTX={pptx}, LaTeX={latex}, Local AI={local_ai}. Installing {', '.join(requirements)}",
+        flush=True,
+    )
     for filename in requirements:
         pip.extend(["-r", filename])
     subprocess.run(pip, cwd=root, check=True)

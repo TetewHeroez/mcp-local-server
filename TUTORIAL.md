@@ -87,6 +87,7 @@ notepad .env
 | Setting | Missing or blank | Effect |
 | --- | --- | --- |
 | `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. The template explicitly sets `false` for a lightweight Base install. |
+| `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
 | `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
 | `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
 | `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
@@ -103,7 +104,7 @@ For LaTeX alone, set Word and local AI to `false` and LaTeX to `true`. Rerun set
 
 | Command | Purpose |
 | --- | --- |
-| `.\setup.ps1 -DryRun` | Show the four flags and selected commands. |
+| `.\setup.ps1 -DryRun` | Show the tool flags and selected commands. |
 | `.\setup.ps1 -PruneCache` | Sync and run `uv cache prune` to remove unused cache entries after disabling heavy features. Downloaded model files have separate storage. |
 | `.\setup.ps1 -Dev` | Include pytest. Repeat `-Dev` on later syncs to keep it. |
 | `uv run --no-project python scripts/sync_env.py` | Run without PowerShell. With Python 3.11+ on PATH, use `python scripts/sync_env.py`. Flags are `--dry-run`, `--dev` and `--prune-cache`. |
@@ -554,7 +555,7 @@ Use `Get-Content settings.toml` to inspect public defaults. Keep credentials, pe
 - `SERVER_NAME`: service name shown to clients.
 - `MCP_HOST` / `MCP_PORT`: server address and port. A port change also affects allowed hosts, the client URL and tunnel origin.
 - `UI_HOST` / `UI_PORT`: local management service. Keep it on loopback.
-- `ENABLE_WORD_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
+- `ENABLE_WORD_TOOLS` / `ENABLE_PPTX_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
 - `MENDELEY_*`: see [Mendeley authorization](#mendeley-authorization).
 
 ### OCR settings

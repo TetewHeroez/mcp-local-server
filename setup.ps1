@@ -6,8 +6,21 @@ param(
 
 $syncArgs = @()
 if ($Dev) { $syncArgs += '--dev' }
-if ($DryRun) { $syncArgs += '--dry-run' }
-if ($PruneCache) { $syncArgs += '--prune-cache' }
+if ($DryRun) {
+    $syncArgs += '--dry-run'
+    if ($PruneCache) { $syncArgs += '--prune-cache' }
+}
 
 uv run --no-project python (Join-Path $PSScriptRoot 'scripts/sync_env.py') @syncArgs
-exit $LASTEXITCODE
+$exitCode = $LASTEXITCODE
+if ($exitCode -ne 0) {
+    exit $exitCode
+}
+
+if ($PruneCache -and -not $DryRun) {
+    Write-Output 'uv cache prune'
+    uv cache prune
+    exit $LASTEXITCODE
+}
+
+exit 0
