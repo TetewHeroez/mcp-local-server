@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 
 from config import get_allowed_dirs
 from tools.pdf.reader import _OCR_WORKER
+from tools.shared.local_ai import ocr_error
 
 
 def _megabytes(value: int) -> float:
@@ -101,7 +102,8 @@ def system_resources() -> dict[str, Any]:
                     1,
                 ),
             })
-    result["ocr_worker"] = _OCR_WORKER.status()
+    problem = ocr_error()
+    result["ocr_worker"] = problem["status"] if problem else _OCR_WORKER.status()
     return result
 
 

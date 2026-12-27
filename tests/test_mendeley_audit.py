@@ -3,12 +3,14 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
-from docx import Document
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
+if find_spec("docx") is not None:
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
 
 from security import ensure_not_sensitive
 from tools.filesystem.files import copy_file, list_directory, read_file
@@ -37,6 +39,7 @@ class PrivateFilesTests(unittest.TestCase):
         self.assertFalse((root / "copy.txt").exists())
 
 
+@unittest.skipUnless(find_spec("docx"), "Enable Word for DOCX audits.")
 class MendeleyAuditTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

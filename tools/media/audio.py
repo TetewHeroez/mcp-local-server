@@ -25,6 +25,7 @@ from tools.media.whisper_worker import (
     WhisperWorkerManager,
     make_whisper_profile,
 )
+from tools.shared.local_ai import audio_error
 from tools.system.jobs import JobContext, get_job_manager, resolve_internal_dir
 
 _ALLOWED_AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
@@ -334,6 +335,9 @@ def transcribe_audio(
         raise ValueError("force_refresh must be a boolean.")
     target = _validate_audio_path(file_path)
     normalized_language = _normalize_language(language)
+    problem = audio_error()
+    if problem:
+        return problem
     selected_model = (WHISPER_MODEL if model is None else model).strip()
     profile = make_whisper_profile(
         model=selected_model,

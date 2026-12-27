@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+from importlib.util import find_spec
+from types import SimpleNamespace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -26,13 +28,14 @@ class ToolRegistry:
 BASE = {
     "list_allowed_dirs", "list_directory", "read_file", "write_file", "edit_file", "get_file_info",
     "create_directory", "move_file", "trash_file", "copy_file", "hash_file", "search_replace_batch",
-    "search_files", "get_tree", "read_pdf", "inspect_pdf", "render_pdf_page", "clear_ocr_cache",
+    "search_files", "get_tree", "read_pdf", "inspect_pdf", "render_pdf_page",
     "inspect_image", "optimize_image", "archive_zip", "extract_zip", "fetch_url", "download_file",
     "run_node_cmd", "git_status", "git_diff", "git_log", "git_restore", "git_commit",
-    "system_resources", "job_status", "job_result", "job_cancel", "transcribe_audio",
+    "system_resources", "job_status", "job_result", "job_cancel",
     "fetch_citation",
 }
 WORD = {"read_docx", "edit_docx", "create_docx"}
+LOCAL_AI = {"transcribe_audio", "clear_ocr_cache"}
 LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
 MENDELEY = {
     "mendeley_list_folders", "mendeley_create_folder", "mendeley_search_library",
@@ -43,18 +46,41 @@ MENDELEY = {
 class ToolRegistrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ))
-        os.environ.pop("ENABLE_WORD_TOOLS", None)
+        os.environ["ENABLE_WORD_TOOLS"] = "false"
+        os.environ.pop("ENABLE_MENDELEY_TOOLS", None)
         os.environ.pop("ENABLE_LATEX_TOOLS", None)
+        os.environ.pop("ENABLE_LOCAL_AI_TOOLS", None)
         os.environ.pop("MENDELEY_CLIENT_ID", None)
         os.environ.pop("MENDELEY_CLIENT_SECRET", None)
+        if find_spec("docx") is None:
+            # Exercise registration independently of the optional document backend.
+            def register_docx_tools(mcp):
+                for name in WORD:
+                    mcp.tool()(type(name, (), {}))
+
+            self.enterContext(patch.dict(sys.modules, {"tools.word.docx": SimpleNamespace(
+                register_docx_tools=register_docx_tools,
+            )}))
 
     def registered(self) -> set[str]:
         registry = ToolRegistry()
         register_tools(registry)
         return set(registry.tools)
 
+    def test_default_word_enabled(self) -> None:
+        os.environ.pop("ENABLE_WORD_TOOLS")
+        self.assertEqual(self.registered(), BASE | WORD)
+
     def test_default_profile(self) -> None:
-        self.assertEqual(self.registered(), BASE)
+        with patch.dict(sys.modules, {"tools.media.audio": None, "tools.media.whisper_worker": None}):
+            self.assertEqual(self.registered(), BASE)
+            os.environ["ENABLE_LOCAL_AI_TOOLS"] = "false"
+            self.assertEqual(self.registered(), BASE)
+
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
+    def test_local_ai_registration_does_not_load_models(self) -> None:
+        with patch.dict(sys.modules, {"torch": None, "yomitoku": None, "faster_whisper": None}):
+            self.assertEqual(self.registered(), BASE | LOCAL_AI)
 
     def test_word_alone_skips_mendeley_import_until_both_credentials_are_set(self) -> None:
         os.environ["ENABLE_WORD_TOOLS"] = "true"
@@ -74,22 +100,27 @@ class ToolRegistrationTests(unittest.TestCase):
         self.assertEqual(self.registered(), BASE | MENDELEY | WORD)
         os.environ["ENABLE_LATEX_TOOLS"] = "true"
         self.assertEqual(self.registered(), BASE | MENDELEY | WORD | LATEX)
+        os.environ["ENABLE_MENDELEY_TOOLS"] = "false"
+        self.assertEqual(self.registered(), BASE | WORD | LATEX)
 
     @patch("install.find_spec", return_value=object())
     def test_installer_and_registry_share_dotenv_flags(self, find_spec) -> None:
         cases = [
-            ("", "requirements-base.txt", BASE),
-            ("ENABLE_WORD_TOOLS=\nENABLE_LATEX_TOOLS=", "requirements-base.txt", BASE),
+            ("", "requirements-word.txt", BASE | WORD),
+            ("ENABLE_WORD_TOOLS=\nENABLE_LATEX_TOOLS=", "requirements-word.txt", BASE | WORD),
             ("ENABLE_WORD_TOOLS=' Yes '", "requirements-word.txt", BASE | WORD),
-            ("ENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
-            ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements.txt", BASE | WORD | LATEX),
+            ("ENABLE_WORD_TOOLS=off\nENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
+            ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements-word.txt", BASE | WORD | LATEX),
+            ("ENABLE_WORD_TOOLS=0\nENABLE_LOCAL_AI_TOOLS=true", "requirements-base.txt -r requirements-ai.txt", BASE | LOCAL_AI),
+            ("ENABLE_WORD_TOOLS=1\nENABLE_LOCAL_AI_TOOLS=yes", "requirements.txt", BASE | WORD | LOCAL_AI),
         ]
         for contents, requirements, expected in cases:
             with self.subTest(contents=contents), patch.dict(os.environ), patch("install.subprocess.run") as run:
+                os.environ.pop("ENABLE_WORD_TOOLS")
                 load_dotenv(stream=StringIO(contents))
                 install.main()
                 run.assert_called_once_with(
-                    [sys.executable, "-m", "pip", "install", "-r", requirements],
+                    [sys.executable, "-m", "pip", "install", "-r", *requirements.split()],
                     cwd=Path(install.__file__).resolve().parent, check=True,
                 )
                 self.assertEqual(self.registered(), expected)
@@ -125,13 +156,14 @@ class ToolRegistrationTests(unittest.TestCase):
     def test_boolean_spellings_and_empty_defaults(self) -> None:
         for value in ("", "  ", "1", " TrUe ", "YES", "on", "0", "FALSE", " No ", "Off"):
             with self.subTest(value=value):
-                os.environ.update(ENABLE_WORD_TOOLS=value, ENABLE_LATEX_TOOLS=value)
+                os.environ.update(ENABLE_WORD_TOOLS=value, ENABLE_LATEX_TOOLS=value, ENABLE_LOCAL_AI_TOOLS=value)
                 enabled = value.strip().lower() in {"1", "true", "yes", "on"}
-                self.assertEqual(self.registered(), BASE | WORD | LATEX if enabled else BASE)
+                expected = BASE | WORD | LATEX | LOCAL_AI if enabled else BASE
+                self.assertEqual(self.registered(), expected | WORD if not value.strip() else expected)
 
     @patch("install.find_spec", return_value=object())
     def test_invalid_flag_names_the_setting(self, find_spec) -> None:
-        for name in ("ENABLE_WORD_TOOLS", "ENABLE_LATEX_TOOLS"):
+        for name in ("ENABLE_WORD_TOOLS", "ENABLE_LATEX_TOOLS", "ENABLE_LOCAL_AI_TOOLS", "ENABLE_MENDELEY_TOOLS"):
             with self.subTest(name=name), patch.dict(os.environ, {name: "sometimes"}):
                 with self.assertRaisesRegex(ValueError, name):
                     self.registered()
@@ -143,8 +175,9 @@ class ToolRegistrationTests(unittest.TestCase):
     def test_missing_docx_reports_word_install_command(self) -> None:
         with patch.dict(sys.modules, {"docx": None}):
             sys.modules.pop("tools.word.docx", None)
-            with self.assertRaisesRegex(RuntimeError, r"python-docx.*python install\.py"):
-                self.registered()
+            with self.assertLogs("tools", level="WARNING") as logs:
+                self.assertEqual(self.registered(), BASE)
+            self.assertIn("setup.ps1", logs.output[0])
 
 
 if __name__ == "__main__":

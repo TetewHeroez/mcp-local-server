@@ -2,8 +2,12 @@ import os
 import tempfile
 import unittest
 import zipfile
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
+
+if find_spec("docx") is None:
+    raise unittest.SkipTest("Enable Word to run the DOCX tests.")
 
 from docx import Document
 from docx.document import Document as WordDocument

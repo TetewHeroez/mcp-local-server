@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -264,6 +265,48 @@ class OCRWorkerManagerTests(unittest.TestCase):
 
 
 class ReadPdfTests(unittest.TestCase):
+    def test_ocr_fallback_without_local_ai(self) -> None:
+        from pypdf import PdfWriter
+        from tools.pdf import reader as pdf
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "scan.pdf"
+            writer = PdfWriter()
+            for _ in range(5):
+                writer.add_blank_page(width=100, height=100)
+            writer.write(str(target))
+
+            for flag, status in (("false", "disabled"), ("true", "unavailable")):
+                with (
+                    self.subTest(flag=flag),
+                    patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS=flag),
+                    patch("importlib.util.find_spec", return_value=None) as find_spec,
+                    patch.object(pdf, "resolve_safe_path", return_value=target),
+                    patch.object(pdf, "OCR_MIN_TEXT_CHARS", 20),
+                    patch("pypdf.PageObject.extract_text", side_effect=["", "abc", "", "", "Digital text " * 5]),
+                    patch.object(pdf, "_get_cache_directory") as cache,
+                    patch.object(pdf._OCR_WORKER, "run") as run,
+                ):
+                    result = asyncio.run(pdf.read_pdf(str(target), use_ocr="auto"))
+                    self.assertEqual(result["ocr_skipped_pages"], [1, 2, 3, 4])
+                    self.assertEqual(len(result["pages"]), 5)
+                    self.assertEqual(result["pages"][1]["text"], "abc")
+                    self.assertIn("Digital text", result["content"])
+                    self.assertFalse(result["truncated"])
+                    self.assertIsNone(result["ocr_engine"])
+                    self.assertIn("render_pdf_page", result["warnings"][0])
+
+                    error = asyncio.run(pdf.read_pdf(str(target), use_ocr="always"))
+                    self.assertEqual(error["status"], status)
+                    self.assertIn(r".\setup.ps1", error["error"])
+                    if flag == "false":
+                        self.assertIn("ENABLE_LOCAL_AI_TOOLS=true", error["error"])
+                        find_spec.assert_not_called()
+                    else:
+                        self.assertIn("requirements-ai.txt", error["error"])
+                    cache.assert_not_called()
+                    run.assert_not_called()
+
     def test_never_ocr_preserves_structured_result(self) -> None:
         from pypdf import PdfWriter
         from tools.pdf.reader import read_pdf
@@ -275,7 +318,7 @@ class ReadPdfTests(unittest.TestCase):
             with pdf_path.open("wb") as file:
                 writer.write(file)
 
-            with patch(
+            with patch("tools.pdf.reader.ocr_error", side_effect=AssertionError("Unexpected OCR check")), patch(
                 "tools.pdf.reader.resolve_safe_path",
                 return_value=pdf_path,
             ), patch(

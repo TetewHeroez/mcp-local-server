@@ -31,6 +31,7 @@ class OcrCacheTests(unittest.TestCase):
         os.utime(path, (target_time, target_time))
         return path
 
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
     def test_clear_ocr_cache_is_registered(self) -> None:
         registry = ToolRegistry()
 
@@ -171,7 +172,18 @@ class OcrCacheTests(unittest.TestCase):
                 pdf._write_cached_text(cache_dir / "second.json", "world", warnings)
                 cleanup_mock.assert_called_once_with(cache_dir)
 
-    def test_clear_ocr_cache_dry_run_and_max_age_days(self) -> None:
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
+    def test_clear_ocr_cache_unavailable(self) -> None:
+        with patch("importlib.util.find_spec", return_value=None), patch.object(
+            pdf, "_get_cache_directory"
+        ) as cache:
+            result = pdf.clear_ocr_cache()
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("requirements-ai.txt", result["error"])
+        cache.assert_not_called()
+
+    @patch("tools.pdf.reader.ocr_error", return_value=None)
+    def test_clear_ocr_cache_dry_run_and_max_age_days(self, _ocr_error) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             cache_dir = Path(temporary_directory).resolve()
             now = time.time()

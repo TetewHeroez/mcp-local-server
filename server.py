@@ -9,10 +9,9 @@ from config import (
     MCP_PORT,
     SERVER_NAME,
     get_allowed_dirs,
+    tool_enabled,
 )
 from tools import register_tools
-from tools.media.audio import cleanup_transcribe_cache
-from tools.pdf.reader import cleanup_ocr_cache
 from tools.system.jobs import get_job_manager
 
 _CLEANUP_INTERVAL_SECONDS = 6 * 3600
@@ -22,11 +21,14 @@ register_tools(mcp)
 
 
 def _run_cache_cleanups() -> None:
-    for task in (
-        cleanup_ocr_cache,
-        cleanup_transcribe_cache,
-        get_job_manager().cleanup_expired,
-    ):
+    tasks = []
+    if tool_enabled("ENABLE_LOCAL_AI_TOOLS"):
+        from tools.media.audio import cleanup_transcribe_cache
+        from tools.pdf.reader import cleanup_ocr_cache
+
+        tasks.extend((cleanup_ocr_cache, cleanup_transcribe_cache))
+    tasks.append(get_job_manager().cleanup_expired)
+    for task in tasks:
         try:
             task()
         except Exception:

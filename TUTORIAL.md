@@ -38,14 +38,7 @@ git clone $repoUrl mcp-workspace
 Set-Location .\mcp-workspace
 ```
 
-Run the remaining commands from the directory containing `server.py`. For a fresh environment:
-
-```powershell
-uv venv --python 3.12 --seed
-.\.venv\Scripts\python.exe --version
-```
-
-You can also create the environment with `py -3.12 -m venv .venv` if you already have Python installed. The examples use the environment's executable directly so PowerShell activation is optional. Keep an existing working `.venv` when upgrading.
+Run the remaining commands from the project root. The setup script creates `.venv`. Use a dedicated environment because uv removes packages outside the selected profile.
 
 ## Create a local workspace
 
@@ -84,45 +77,38 @@ The random path is generated locally. Keep it private. In `.env`, use semicolons
 
 ## Installation profiles
 
-Choose your two flags in `.env` before running the installer. Leave them blank or unset for Base. Mendeley is optional within Word. The [Mendeley steps](#mendeley-authorization) explain when to fill in its credentials.
-
-| Profile | `ENABLE_WORD_TOOLS` | `ENABLE_LATEX_TOOLS` | Installer selection |
-| --- | --- | --- | --- |
-| Base | `false` | `false` | `requirements-base.txt`, including PDF/OCR |
-| Word | `true` | `false` | `requirements-word.txt`, including Base and `python-docx` |
-| LaTeX | `false` | `true` | `requirements-base.txt` plus LaTeX tool registration |
-| Full | `true` | `true` | `requirements.txt`, including Word, `faster-whisper` and PyAV |
-
-For a new setup, select the groups from the terminal. Enter `y` for each group you want. Skip this block to keep the existing flags. The replacements expect the unquoted flag lines in the example.
+**1. Configure `.env`.** The [workspace example](#create-a-local-workspace) already creates it with local paths. For manual setup, copy the template once and edit the workspace settings and flags:
 
 ```powershell
-$wordFlag = ((Read-Host 'Enable Word? [y/N]') -match '^(y|yes)$').ToString().ToLowerInvariant()
-$latexFlag = ((Read-Host 'Enable LaTeX? [y/N]') -match '^(y|yes)$').ToString().ToLowerInvariant()
-$envFile = (Resolve-Path .env).Path
-$contents = [IO.File]::ReadAllText($envFile)
-$contents = $contents -replace '(?m)^ENABLE_WORD_TOOLS=[^\r\n]*', "ENABLE_WORD_TOOLS=$wordFlag"
-$contents = $contents -replace '(?m)^ENABLE_LATEX_TOOLS=[^\r\n]*', "ENABLE_LATEX_TOOLS=$latexFlag"
-[IO.File]::WriteAllText($envFile, $contents, [Text.UTF8Encoding]::new($false))
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
 ```
 
-For specific CPU or CUDA wheels, complete [OCR and GPU](#ocr-and-gpu) first. **Install every profile with the same command:**
+| Setting | Missing or blank | Effect |
+| --- | --- | --- |
+| `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. The template explicitly sets `false` for a lightweight Base install. |
+| `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
+| `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
+| `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
+
+Use `1/0`, `true/false`, `yes/no` or `on/off`. Case and surrounding spaces are ignored. Process environment variables take precedence in both the script and server. Use literal booleans for these flags.
+
+**2. Synchronize packages.** Stop the server before changing packages. Run:
 
 ```powershell
-.\.venv\Scripts\python.exe install.py
+.\setup.ps1
 ```
 
-With an activated environment, the command is `python install.py`. The installer bootstraps pip and the dotenv reader if needed. Process variables override the two flags in `.env`. Valid values are `1/0`, `true/false`, `yes/no` and `on/off`, ignoring case and surrounding spaces.
+For LaTeX alone, set Word and local AI to `false` and LaTeX to `true`. Rerun setup after each profile change, then restart MCP and refresh client tools. The script runs `uv sync` with the selected extras from `pyproject.toml` and `uv.lock`. It removes packages no longer needed by the selected profile, including manually added packages. Keep using the project's interpreter to start the server.
 
-When switching profiles, rerun this command, restart the server and refresh the client's tools. Disabling a group hides its tools. Previously installed packages remain. A fresh virtual environment gives you only the dependencies of the selected profile. `uv run --no-sync python server.py` also preserves the current environment. `uv sync` installs the full project dependency set.
+| Command | Purpose |
+| --- | --- |
+| `.\setup.ps1 -DryRun` | Show the four flags and selected commands. |
+| `.\setup.ps1 -PruneCache` | Sync and run `uv cache prune` to remove unused cache entries after disabling heavy features. Downloaded model files have separate storage. |
+| `.\setup.ps1 -Dev` | Include pytest. Repeat `-Dev` on later syncs to keep it. |
+| `uv run --no-project python scripts/sync_env.py` | Run without PowerShell. With Python 3.11+ on PATH, use `python scripts/sync_env.py`. Flags are `--dry-run`, `--dev` and `--prune-cache`. |
 
-For example, after switching from Word to LaTeX only, you can remove the unused Word package from this environment:
-
-```powershell
-uv pip uninstall --python .\.venv\Scripts\python.exe python-docx
-uv pip check --python .\.venv\Scripts\python.exe
-```
-
-Do this only if no remaining application in the environment uses the package. You can restore it by enabling Word and rerunning the common installer.
+Plain `uv sync` selects Base only. The legacy `python install.py` and `requirements*.txt` profiles support pip installations and do not remove obsolete packages.
 
 ## Start the server
 
@@ -155,7 +141,7 @@ asyncio.run(check())
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-Expect 36 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, LaTeX adds 4, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
+Expect 34 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, LaTeX adds 4, local AI adds 2, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
 
 ### Connect an MCP client
 
@@ -195,7 +181,7 @@ Follow only the sections you need. Stop the local server before changing its env
 
 ### Mendeley authorization
 
-Word can read and edit DOCX locally with empty Mendeley credentials. To use your cloud library, first enable Word and complete the profile installation.
+Word can read and edit DOCX locally with empty Mendeley credentials. To use your cloud library, enable Word and `ENABLE_MENDELEY_TOOLS=true`, then run `.\setup.ps1`.
 
 **Browser — app registration.** Open [Mendeley My Apps](https://dev.mendeley.com/myapps.html). Register a personal application with the Authorization Code flow. Copy the exact `MENDELEY_REDIRECT_URI` from `.env.example` into the app's redirect field, including the port and path. The callback must stay local. Keep the client ID and secret private.
 
@@ -249,22 +235,7 @@ For a first check, put a trusted `main.tex` in the writable workspace and call `
 
 ### OCR and GPU
 
-PDF and OCR dependencies ship with every profile. Models load on first use. Skip this section for the default wheel selection. To choose a specific PyTorch build, complete **one** of these steps inside the seeded environment **before** the common `install.py` command.
-
-**CPU wheels**
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-```
-
-**NVIDIA GPU** — check the driver with `nvidia-smi`. Get the matching wheel index URL from the [PyTorch selector](https://pytorch.org/get-started/locally/) and supply it at the prompt.
-
-```powershell
-$wheelIndex = Read-Host 'PyTorch CUDA wheel index URL'
-.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url $wheelIndex
-```
-
-Return to [installation profiles](#installation-profiles) for the shared install command. Check the resulting environment:
+Digital text and PNG rendering work with `ENABLE_LOCAL_AI_TOOLS=false`. To enable local OCR and transcription, set `ENABLE_LOCAL_AI_TOOLS=true`, run `.\setup.ps1` and restart the server. The AI extra includes YomiToku, which pulls in PyTorch. Models load on first use. Check GPU availability after setup:
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, 'CUDA available:', torch.cuda.is_available())"
@@ -274,11 +245,7 @@ Test one scanned page using `read_pdf`. The first request can take longer while 
 
 ### Audio transcription
 
-The Full profile includes `faster-whisper` and PyAV. In a smaller profile you can add the audio dependencies alone:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install 'faster-whisper>=1.1.0' 'av>=11,<19'
-```
+The same AI extra includes faster-whisper and PyAV. If either OCR or audio packages are missing, rerun `.\setup.ps1` and restart MCP. Each feature checks its dependencies separately.
 
 The worker loads only on demand. For GPU transcription, check the [faster-whisper GPU requirements](https://github.com/SYSTRAN/faster-whisper#gpu). CPU operation needs no CUDA libraries. Specify the audio language or set `WHISPER_DEFAULT_LANGUAGE=auto` for detection. Use `transcribe_audio` with a short allowed recording first, then poll `job_status` and retrieve `job_result`.
 
@@ -587,7 +554,7 @@ Use `Get-Content settings.toml` to inspect public defaults. Keep credentials, pe
 - `SERVER_NAME`: service name shown to clients.
 - `MCP_HOST` / `MCP_PORT`: server address and port. A port change also affects allowed hosts, the client URL and tunnel origin.
 - `UI_HOST` / `UI_PORT`: local management service. Keep it on loopback.
-- `ENABLE_WORD_TOOLS` / `ENABLE_LATEX_TOOLS`: see [installation profiles](#installation-profiles).
+- `ENABLE_WORD_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
 - `MENDELEY_*`: see [Mendeley authorization](#mendeley-authorization).
 
 ### OCR settings
@@ -639,8 +606,8 @@ Check for local changes and stop the running process first. Preserve your work a
 ```powershell
 git status --short
 git pull --ff-only
-.\.venv\Scripts\python.exe install.py
-.\.venv\Scripts\python.exe -m pip check
+.\setup.ps1
+uv pip check --python .\.venv\Scripts\python.exe
 ```
 
 Compare the template with your current configuration without printing values:
@@ -653,10 +620,10 @@ Get-Content .env.example | Where-Object { $_ -match '^[A-Z_0-9]+=' } | ForEach-O
 }
 ```
 
-Add any relevant new settings, restart and [verify](#verify-the-connection). For the complete test suite use a development environment with all dependencies, including Word and [TeX tools](#latex-executables). Install the test runner in that environment:
+Add any relevant new settings, restart and [verify](#verify-the-connection). Base tests run without AI or Word. Enable Word for DOCX tests and install [TeX tools](#latex-executables) for integration tests. Run:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install pytest
+.\setup.ps1 -Dev
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
 

@@ -30,6 +30,7 @@ class ToolRegistry:
 
 
 class JobsAndAudioTests(unittest.TestCase):
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
     def test_stage_three_tools_are_registered(self) -> None:
         registry = ToolRegistry()
 
@@ -181,7 +182,10 @@ class JobsAndAudioTests(unittest.TestCase):
             root = Path(temporary_directory).resolve()
             sample = root / "clip.wav"
             sample.write_bytes(b"RIFFdata")
-            with patch("tools.media.audio.resolve_safe_path", return_value=sample):
+            with (
+                patch("tools.media.audio.resolve_safe_path", return_value=sample),
+                patch("tools.media.audio.audio_error", return_value=None),
+            ):
                 with self.assertRaises(ValueError):
                     audio.transcribe_audio(str(sample), model="invalid-model")
                 with self.assertRaises(ValueError):
@@ -194,6 +198,23 @@ class JobsAndAudioTests(unittest.TestCase):
         self.assertNotEqual(base, audio._cache_key("abc", "small", "ja", False, "int8"))
         self.assertNotEqual(base, audio._cache_key("abc", "small", "ja", True, "float16"))
 
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
+    def test_transcribe_audio_missing_whisper_skips_job_creation(self) -> None:
+        with (
+            patch.dict(sys.modules, {"faster_whisper": None}),
+            patch("tools.media.audio._validate_audio_path", return_value=Path("clip.wav")),
+            patch("tools.media.audio.get_job_manager") as manager,
+            patch("tools.media.audio._hash_file") as hash_file,
+        ):
+            result = audio.transcribe_audio("clip.wav")
+
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn(r".\setup.ps1", result["error"])
+        self.assertIn("requirements-ai.txt", result["error"])
+        hash_file.assert_not_called()
+        manager.assert_not_called()
+
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
     def test_transcribe_audio_cache_hit_and_async_fake_worker(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory).resolve()
@@ -220,6 +241,10 @@ class JobsAndAudioTests(unittest.TestCase):
                 command=[sys.executable, "-u", str(worker_script)],
             )
             with (
+                patch(
+                    "importlib.util.find_spec",
+                    side_effect=lambda name: None if name in {"torch", "yomitoku"} else object(),
+                ),
                 patch("tools.media.audio.resolve_safe_path", return_value=sample),
                 patch("tools.media.audio.get_job_manager", return_value=manager),
                 patch("tools.media.audio._WHISPER_WORKER", fake_worker),
@@ -346,6 +371,22 @@ class JobsAndAudioTests(unittest.TestCase):
             self.assertFalse(created[0].exists())
             self.assertTrue(created[4].exists())
 
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="false")
+    def test_server_cleans_only_jobs_when_ai_disabled(self) -> None:
+        import server
+
+        with (
+            patch("tools.pdf.reader.cleanup_ocr_cache") as ocr,
+            patch("tools.media.audio.cleanup_transcribe_cache") as transcribe,
+            patch("server.get_job_manager") as manager,
+        ):
+            server._run_cache_cleanups()
+
+        ocr.assert_not_called()
+        transcribe.assert_not_called()
+        manager.return_value.cleanup_expired.assert_called_once_with()
+
+    @patch.dict(os.environ, ENABLE_LOCAL_AI_TOOLS="true")
     def test_server_run_cache_cleanups_runs_all_targets_resiliently(self) -> None:
         import server
 
@@ -357,8 +398,8 @@ class JobsAndAudioTests(unittest.TestCase):
             raise RuntimeError("ocr fail")
 
         with (
-            patch("server.cleanup_ocr_cache", side_effect=fail_ocr),
-            patch("server.cleanup_transcribe_cache", side_effect=lambda: calls.append("transcribe")),
+            patch("tools.pdf.reader.cleanup_ocr_cache", side_effect=fail_ocr),
+            patch("tools.media.audio.cleanup_transcribe_cache", side_effect=lambda: calls.append("transcribe")),
             patch("server.get_job_manager", return_value=fake_manager),
         ):
             server._run_cache_cleanups()

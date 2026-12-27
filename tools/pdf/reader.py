@@ -47,6 +47,7 @@ from tools.pdf.ocr_worker import (
     make_profile,
     profile_summary,
 )
+from tools.shared.local_ai import ocr_error
 from tools.shared.safe_io import atomic_output, checked_path
 
 OCRMethod = Literal["text", "ocr", "ocr_cache"]
@@ -425,7 +426,10 @@ def _maybe_cleanup_after_write_locked(cache_directory: Path) -> None:
 def clear_ocr_cache(
     max_age_days: float | None = None,
     dry_run: bool = False,
-) -> dict[str, int | bool]:
+) -> dict[str, int | bool | str]:
+    issue = ocr_error()
+    if issue:
+        return issue
     if not isinstance(dry_run, bool):
         raise ValueError("dry_run must be a boolean.")
     if max_age_days is not None:
@@ -611,13 +615,16 @@ async def read_pdf(
         raise FileNotFoundError(f"File not found: {target}")
     if use_ocr not in {"auto", "always", "never"}:
         raise ValueError("use_ocr must be 'auto', 'always', or 'never'.")
+    issue = ocr_error() if use_ocr != "never" else None
+    if use_ocr == "always" and issue:
+        return {**issue, "file_path": str(target), "ocr_engine": None}
     effective_ignore_ruby = (
         OCR_DEFAULT_IGNORE_RUBY if ignore_ruby is None else ignore_ruby
     )
     effective_dpi = OCR_DEFAULT_DPI if dpi is None else dpi
     effective_lite = OCR_DEFAULT_LITE if lite is None else lite
     ocr_profile: dict[str, Any] | None = None
-    if use_ocr != "never":
+    if use_ocr != "never" and not issue:
         if not 72 <= effective_dpi <= 300:
             raise ValueError("dpi must be between 72 and 300.")
         if not 1 <= OCR_MAX_PAGES_PER_CALL <= 3:
@@ -651,6 +658,7 @@ async def read_pdf(
     }
     warnings: list[str] = []
     pages: list[PDFPage] = []
+    ocr_skipped_pages: list[int] = []
     ocr_pages = 0
     file_digest: str | None = None
     cache_directory: Path | None = None
@@ -661,7 +669,7 @@ async def read_pdf(
     ocr_deadline = loop.time() + OCR_TIMEOUT_SECONDS
     ocr_engine = (
         None
-        if use_ocr == "never"
+        if ocr_profile is None
         else "yomitoku.DocumentAnalyzer"
         if OCR_MODE == "full"
         else "yomitoku.OCR"
@@ -671,7 +679,9 @@ async def read_pdf(
         needs_ocr = use_ocr == "always" or (
             use_ocr == "auto" and len(text.strip()) < OCR_MIN_TEXT_CHARS
         )
-        if not needs_ocr:
+        if not needs_ocr or issue:
+            if needs_ocr:
+                ocr_skipped_pages.append(page_number)
             pages.append({"page": page_number, "method": "text", "text": text})
             continue
         if fallback_used:
@@ -804,6 +814,8 @@ async def read_pdf(
         if successful_cache_path is not None:
             _write_cached_text(successful_cache_path, ocr_text, warnings)
 
+    if ocr_skipped_pages and issue:
+        warnings.append(f"OCR skipped for pages {ocr_skipped_pages}. {issue['error']}")
     if use_ocr == "never":
         warnings.extend(
             f"No extractable text found on page {page['page']}."
@@ -816,6 +828,7 @@ async def read_pdf(
         "total_pages": total_pages,
         "pages": pages,
         "ocr_engine": ocr_engine,
+        "ocr_skipped_pages": ocr_skipped_pages,
         "truncated": truncated,
         "next_start_page": next_start_page,
         "warnings": warnings,
@@ -844,6 +857,9 @@ def register_pdf_tools(mcp: FastMCP) -> None:
             "replacing previous renders of the same name and returning metadata."
         )
     )(render_pdf_page)
+
+
+def register_ocr_tools(mcp: FastMCP) -> None:
     mcp.tool(
         description=(
             "Remove expired or all files inside the internal OCR cache directory "

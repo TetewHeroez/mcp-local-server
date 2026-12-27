@@ -20,15 +20,16 @@ def main() -> None:
 
     word = tool_enabled("ENABLE_WORD_TOOLS")
     latex = tool_enabled("ENABLE_LATEX_TOOLS")
-    if word and latex:
-        requirements = "requirements.txt"
-    elif word:
-        requirements = "requirements-word.txt"
-    else:
-        requirements = "requirements-base.txt"
+    local_ai = tool_enabled("ENABLE_LOCAL_AI_TOOLS")
+    tool_enabled("ENABLE_MENDELEY_TOOLS")
+    requirements = ["requirements-word.txt" if word else "requirements-base.txt"]
+    if local_ai:
+        requirements = ["requirements.txt"] if word else [*requirements, "requirements-ai.txt"]
 
-    print(f"Word={word}, LaTeX={latex}. Installing {requirements}", flush=True)
-    subprocess.run([*pip, "-r", requirements], cwd=root, check=True)
+    print(f"Word={word}, LaTeX={latex}, Local AI={local_ai}. Installing {', '.join(requirements)}", flush=True)
+    for filename in requirements:
+        pip.extend(["-r", filename])
+    subprocess.run(pip, cwd=root, check=True)
 
 
 if __name__ == "__main__":

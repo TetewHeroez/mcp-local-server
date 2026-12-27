@@ -22,12 +22,20 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 
 | Tool group | Count | Availability |
 | --- | ---: | --- |
-| Base | 36 | Every profile. Includes files, Git, PDF/OCR, images, ZIP, web access, DOI/arXiv lookup, Node, resources, jobs and audio. |
+| Base | 34 | Every profile. Includes files, Git, PDF text extraction and rendering, images, ZIP, web access, DOI/arXiv lookup, Node, resources, and jobs. |
+| Local AI | 2 | `ENABLE_LOCAL_AI_TOOLS=true` enables OCR in `read_pdf` and adds `clear_ocr_cache` and `transcribe_audio`. |
 | Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
 | LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
-| Mendeley | 6 | Word enabled with both Mendeley client credentials. Local Word editing works without a cloud account. |
+| Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 36 tools. The largest profile exposes 49. A registered tool can still need a runtime component, such as a TeX engine for compilation or Whisper for audio. The [installation profiles](TUTORIAL.md#installation-profiles) describe which dependencies are included.
+Base exposes 34 tools. The largest profile exposes 49. Local AI defaults to off (`ENABLE_LOCAL_AI_TOOLS=false`). Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+
+## Setup in two steps
+
+1. Copy `.env.example` to `.env` on first use. Configure the workspace and `ENABLE_*` flags. See [workspace configuration](TUTORIAL.md#create-a-local-workspace).
+2. Run `.\setup.ps1` from PowerShell with uv installed. Restart MCP after changing profiles.
+
+The script maps Word and local AI to the `word` and `ai` extras in `pyproject.toml`. Exact synchronization removes unused packages from the project environment. Use `.\setup.ps1 -DryRun` to preview the selection or `.\setup.ps1 -PruneCache` to prune unused uv cache entries after a successful sync. [Profile details and CLI alternatives](TUTORIAL.md#installation-profiles).
 
 ## Workflow examples
 
@@ -309,7 +317,15 @@ Headings support levels 1–4. Paragraphs support bold, italic and left, center,
 
 ## OCR for scanned PDFs
 
-`read_pdf` runs OCR in a separate Python subprocess using newline-delimited JSON over standard input/output; it does not open a network port. The worker is stopped after the configured idle period, page count, or RSS threshold, so the operating system can reclaim its model memory without restarting the MCP server. Worker timeouts, crashes, and errors also terminate the child process.
+`read_pdf`, `inspect_pdf` and `render_pdf_page` are available in every profile. When local AI is off or YomiToku is missing, `read_pdf` handles each `use_ocr` mode as follows:
+
+- `never` extracts digital text as usual.
+- `auto` extracts digital text across the requested range. For pages with little text, `ocr_skipped_pages` lists the page numbers and `warnings` explains how to proceed. Use `render_pdf_page` to view those pages.
+- `always` returns an error with activation instructions.
+
+`system_resources` reports `ocr_worker` as `disabled` when local AI is off or `unavailable` when enabled with missing OCR packages.
+
+With OCR available, `read_pdf` runs it in a separate Python subprocess using newline-delimited JSON over standard input/output; it does not open a network port. The worker is stopped after the configured idle period, page count, or RSS threshold, so the operating system can reclaim its model memory without restarting the MCP server. Worker timeouts, crashes, and errors also terminate the child process.
 
 The default `OCR_MODE=full` uses YomiToku's `DocumentAnalyzer`. Set `OCR_MODE=ocr_only` to use only YomiToku's `OCR` text detector and recognizer when layout and table analysis are not needed. With `OCR_DEFAULT_LITE=true`, both modes use `parseq-tiny-dynw-v4` with dynamic-width batching and bucketing. The batch-size, width-budget, worker-count, and optional detector-limit settings map to YomiToku's structured model configuration.
 
@@ -317,7 +333,7 @@ If the worker reports an out-of-memory error, `read_pdf` discards it and retries
 
 OCR model loading is lazy: importing or starting the server does not load the model, but the first OCR request downloads or loads model files and can take longer. The tool returns text and structured page metadata only; it does not return page images.
 
-The internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Preview entries older than seven days with `clear_ocr_cache(max_age_days=7, dry_run=true)`. Use the same age with `dry_run=false` to delete them. Omitting both arguments clears the entire cache immediately.
+With local AI enabled, the internal `.ocr_cache/` directory is pruned automatically at server startup and on a throttled schedule after new cache writes (removing stale `*.tmp` files, entries past `OCR_CACHE_TTL_DAYS`, and oldest entries down to ~80% of `OCR_CACHE_MAX_MB` when over quota). Cache hits refresh file modification time for LRU-style retention on Windows. Preview entries older than seven days with `clear_ocr_cache(max_age_days=7, dry_run=true)`. Use the same age with `dry_run=false` to delete them. Omitting both arguments clears the entire cache immediately.
 
 `read_pdf` accepts `use_ocr="auto"|"always"|"never"`, optional `ignore_ruby`, `dpi` (72–300), and `lite` overrides. In `auto` mode OCR runs only when a page's extracted text is below `OCR_MIN_TEXT_CHARS`. Each call processes no more than `OCR_MAX_PAGES_PER_CALL` OCR pages and reports `truncated` and `next_start_page` when more remain. OCR results are cached under the application cache directory, outside configured allowed roots.
 
@@ -415,6 +431,8 @@ Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no
 
 Heavy operations can run asynchronously through the internal job manager stored under `.jobs/`, outside `ALLOWED_DIRS` and `READ_ONLY_DIRS` (ignored by Git). Concurrency is capped by `JOB_MAX_CONCURRENT` (default `1`), finished jobs are pruned after `JOB_TTL_HOURS` (default `24`), and `job_cancel` terminates the tracked worker process tree on Windows. Poll progress with `job_status(job_id)` and retrieve large outputs in chunks with `job_result(job_id, offset=0, limit=15000)`.
 
+The job tools stay available in Base for Node and LaTeX jobs. `transcribe_audio` requires `ENABLE_LOCAL_AI_TOOLS=true`. OCR and transcription check their packages independently. If either is missing, the affected feature returns a prompt to run `.\setup.ps1` and the other remains usable.
+
 `transcribe_audio` transcribes allowed audio files (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`) inside `ALLOWED_DIRS` using `faster-whisper` in an isolated subprocess communicating over stdin/stdout (no extra network ports). Results are cached under `.transcribe_cache/` (outside configured roots and ignored by Git) keyed by the file's SHA-256 hash plus `model`, `language`, `vad_filter`, and `compute_type`. On a cache miss, it queues an async job and returns `job_id` immediately to avoid long HTTP/tunnel timeouts. The worker loads the model lazily, streams segment progress into job status, reports clear profile details on out-of-memory errors, and terminates after the job completes, fails, is cancelled, or stays idle past `WHISPER_WORKER_IDLE_SECONDS`, returning CTranslate2 memory to the OS.
 
 - **License**: `faster-whisper` is licensed under the **MIT License**.
@@ -427,7 +445,7 @@ Heavy operations can run asynchronously through the internal job manager stored 
 
 ## MCP tools
 
-The first four tables list the 36 base tools. Word, Mendeley and LaTeX appear in their own groups. See [How it works](#how-it-works) for availability.
+The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX appear in their own groups. See [How it works](#how-it-works) for availability.
 
 ### Files and search
 
@@ -448,17 +466,15 @@ The first four tables list the 36 base tools. Word, Mendeley and LaTeX appear in
 | `hash_file` | Calculates a file's SHA-256 hash |
 | `trash_file` | Moves a file or directory to the Windows Recycle Bin |
 
-### PDF, images, audio and archives
+### PDF, images and archives
 
 | Tool | Purpose |
 | --- | --- |
 | `inspect_pdf` | Summarizes extracted text coverage per PDF page without OCR |
 | `read_pdf` | Extracts text from a page range and optionally OCRs scanned pages |
 | `render_pdf_page` | Renders selected pages as PNG files |
-| `clear_ocr_cache` | Previews or deletes expired or all entries inside `.ocr_cache/` |
 | `inspect_image` | Reports image dimensions and metadata presence |
 | `optimize_image` | Crops, resizes and converts an image |
-| `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
 | `archive_zip` | Creates a ZIP from allowed sources |
 | `extract_zip` | Previews entries and conflicts before extraction |
 
@@ -484,6 +500,13 @@ The first four tables list the 36 base tools. Word, Mendeley and LaTeX appear in
 | `job_status` | Returns async job status, timestamps, progress, and error summary |
 | `job_result` | Returns structured command output or paginated transcription text |
 | `job_cancel` | Cancels a queued or running async job and stops its worker tree |
+
+### Local AI
+
+| Tool | Purpose |
+| --- | --- |
+| `clear_ocr_cache` | Previews or deletes expired or all entries inside `.ocr_cache/` |
+| `transcribe_audio` | Queues local audio transcription with `faster-whisper` and caching |
 
 ### Word
 
@@ -540,5 +563,6 @@ The first four tables list the 36 base tools. Word, Mendeley and LaTeX appear in
 | `.env.example` | Local configuration template |
 | `launcher.js` | Forwards process output and signals for PM2 |
 | `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
-| `install.py` | Selects Python dependencies for the Word and LaTeX profile |
+| `setup.ps1`, `scripts/sync_env.py`, `scripts/tool_flags.py` | Synchronize uv extras using the same flags and defaults as the server. |
+| `install.py` | Legacy pip installer. It only adds dependencies. |
 | `tests/` | Tool behavior, security boundaries, registration and integration tests |

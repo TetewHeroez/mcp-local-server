@@ -4,6 +4,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values, load_dotenv
 
+from scripts.tool_flags import parse_flag
+
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
 SETTINGS_FILE = BASE_DIR / "settings.toml"
@@ -11,12 +13,7 @@ load_dotenv(ENV_FILE)
 
 
 def tool_enabled(name: str) -> bool:
-    value = os.getenv(name, "").strip().lower()
-    if value in {"1", "true", "yes", "on"}:
-        return True
-    if value in {"", "0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"Invalid {name}: expected 1/0, true/false, yes/no or on/off.")
+    return parse_flag(name, os.getenv(name))
 
 
 def mendeley_credentials() -> tuple[str, str]:
