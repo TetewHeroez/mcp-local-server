@@ -38,6 +38,7 @@ WORD = {"read_docx", "edit_docx", "create_docx"}
 PPTX = {"inspect_pptx", "read_pptx", "edit_pptx"}
 LOCAL_AI = {"transcribe_audio", "clear_ocr_cache"}
 LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
+TYPST = {"compile_typst", "list_typst_fonts"}
 MENDELEY = {
     "mendeley_list_folders", "mendeley_create_folder", "mendeley_search_library",
     "mendeley_add_document", "mendeley_update_document", "mendeley_audit_docx",
@@ -51,6 +52,7 @@ class ToolRegistrationTests(unittest.TestCase):
         os.environ.pop("ENABLE_PPTX_TOOLS", None)
         os.environ.pop("ENABLE_MENDELEY_TOOLS", None)
         os.environ.pop("ENABLE_LATEX_TOOLS", None)
+        os.environ.pop("ENABLE_TYPST_TOOLS", None)
         os.environ.pop("ENABLE_LOCAL_AI_TOOLS", None)
         os.environ.pop("MENDELEY_CLIENT_ID", None)
         os.environ.pop("MENDELEY_CLIENT_SECRET", None)
@@ -120,6 +122,7 @@ class ToolRegistrationTests(unittest.TestCase):
             ("ENABLE_WORD_TOOLS=\nENABLE_LATEX_TOOLS=", "requirements-word.txt", BASE | WORD),
             ("ENABLE_WORD_TOOLS=' Yes '", "requirements-word.txt", BASE | WORD),
             ("ENABLE_WORD_TOOLS=off\nENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
+            ("ENABLE_WORD_TOOLS=off\nENABLE_TYPST_TOOLS=ON", "requirements-base.txt", BASE | TYPST),
             ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements-word.txt", BASE | WORD | LATEX),
             ("ENABLE_WORD_TOOLS=0\nENABLE_PPTX_TOOLS=true", "requirements-base.txt -r requirements-pptx.txt", BASE | PPTX),
             ("ENABLE_WORD_TOOLS=1\nENABLE_PPTX_TOOLS=true", "requirements-word.txt -r requirements-pptx.txt", BASE | WORD | PPTX),
@@ -147,10 +150,17 @@ class ToolRegistrationTests(unittest.TestCase):
             self.assertEqual(run.call_args_list[2].args[0][-1], "requirements-base.txt")
 
     def test_profiles_skip_disabled_imports(self) -> None:
-        for word, latex in ((True, True), (True, False), (False, True), (False, False)):
-            with self.subTest(word=word, latex=latex):
+        for word, latex, typst in (
+            (True, True, True),
+            (True, False, False),
+            (False, True, False),
+            (False, False, True),
+            (False, False, False),
+        ):
+            with self.subTest(word=word, latex=latex, typst=typst):
                 os.environ["ENABLE_WORD_TOOLS"] = str(word).lower()
                 os.environ["ENABLE_LATEX_TOOLS"] = str(latex).lower()
+                os.environ["ENABLE_TYPST_TOOLS"] = str(typst).lower()
                 missing = {"faster_whisper": None}
                 expected = BASE.copy()
                 if word:
@@ -162,15 +172,24 @@ class ToolRegistrationTests(unittest.TestCase):
                 else:
                     missing["tools.latex.compiler"] = None
                     missing["tools.latex.references"] = None
+                if typst:
+                    expected.update(TYPST)
+                else:
+                    missing["tools.typst.compiler"] = None
                 with patch.dict(sys.modules, missing):
                     self.assertEqual(self.registered(), expected)
 
     def test_boolean_spellings_and_empty_defaults(self) -> None:
         for value in ("", "  ", "1", " TrUe ", "YES", "on", "0", "FALSE", " No ", "Off"):
             with self.subTest(value=value):
-                os.environ.update(ENABLE_WORD_TOOLS=value, ENABLE_LATEX_TOOLS=value, ENABLE_LOCAL_AI_TOOLS=value)
+                os.environ.update(
+                    ENABLE_WORD_TOOLS=value,
+                    ENABLE_LATEX_TOOLS=value,
+                    ENABLE_TYPST_TOOLS=value,
+                    ENABLE_LOCAL_AI_TOOLS=value,
+                )
                 enabled = value.strip().lower() in {"1", "true", "yes", "on"}
-                expected = BASE | WORD | LATEX | LOCAL_AI if enabled else BASE
+                expected = BASE | WORD | LATEX | TYPST | LOCAL_AI if enabled else BASE
                 self.assertEqual(self.registered(), expected | WORD if not value.strip() else expected)
 
     @patch("install.find_spec", return_value=object())
@@ -179,6 +198,7 @@ class ToolRegistrationTests(unittest.TestCase):
             "ENABLE_WORD_TOOLS",
             "ENABLE_PPTX_TOOLS",
             "ENABLE_LATEX_TOOLS",
+            "ENABLE_TYPST_TOOLS",
             "ENABLE_LOCAL_AI_TOOLS",
             "ENABLE_MENDELEY_TOOLS",
         ):

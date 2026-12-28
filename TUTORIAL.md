@@ -90,6 +90,7 @@ notepad .env
 | `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
 | `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
 | `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
+| `ENABLE_TYPST_TOOLS` | `false` | Registers Typst tools using Base packages and the local `typst` CLI. See [Typst CLI](#typst-cli). |
 | `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
 
 Use `1/0`, `true/false`, `yes/no` or `on/off`. Case and surrounding spaces are ignored. Process environment variables take precedence in both the script and server. Use literal booleans for these flags.
@@ -233,6 +234,16 @@ Get-Command pdflatex, xelatex, lualatex, chktex, biber, bibtex -ErrorAction Sile
 An existing [TeX Live](https://www.tug.org/texlive/) installation works too. If a command is missing, use the distribution's package manager to add the corresponding binaries and language packages. In MiKTeX, initial package synchronization or approval may open the MiKTeX Console. If several distributions share `PATH`, specify their binary directory and distribution in [the LaTeX settings](#latex-settings).
 
 For a first check, put a trusted `main.tex` in the writable workspace and call `check_bib_refs`, then `check_latex` and `compile_latex`. If the paper needs a bibliography, run `run_bib` after the first compilation and compile again. See [LaTeX behavior and safety](README.md#compile-latex-documents).
+
+### Typst CLI
+
+With `ENABLE_TYPST_TOOLS=true`, the server uses the local `typst` executable without additional Python packages. Install Typst on Windows via winget:
+
+```powershell
+winget install --id Typst.Typst --exact
+```
+
+Reopen PowerShell and verify with `typst --version`. If `typst` is not on `PATH`, set `TYPST_BIN` in `.env` to the full executable path. See [Typst compilation and sandboxing](README.md#compile-typst-documents).
 
 ### OCR and GPU
 
@@ -555,7 +566,7 @@ Use `Get-Content settings.toml` to inspect public defaults. Keep credentials, pe
 - `SERVER_NAME`: service name shown to clients.
 - `MCP_HOST` / `MCP_PORT`: server address and port. A port change also affects allowed hosts, the client URL and tunnel origin.
 - `UI_HOST` / `UI_PORT`: local management service. Keep it on loopback.
-- `ENABLE_WORD_TOOLS` / `ENABLE_PPTX_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
+- `ENABLE_WORD_TOOLS` / `ENABLE_PPTX_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_TYPST_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
 - `MENDELEY_*`: see [Mendeley authorization](#mendeley-authorization).
 
 ### OCR settings
@@ -588,6 +599,11 @@ For the CPU profile, use `OCR_DEVICE=cpu`. For limited RAM, start with `OCR_MAX_
 - `LATEX_TIMEOUT_SECONDS`: default compile timeout in seconds; defaults to `90` and is capped at `110`.
 - `LATEX_MAX_RUNS`: maximum passes for `runs="auto"`; defaults to `3` and accepts values from `1` to `3`.
 - `CHKTEX_IGNORE_WARNINGS`: optional comma- or space-separated `chktex` warning numbers (`1`–`99`) suppressed by `check_latex`; leave empty to use `chktex` defaults.
+
+### Typst settings
+
+- `TYPST_BIN`: optional explicit path to the `typst` executable (or directory containing it); leave empty to search `PATH`.
+- `TYPST_TIMEOUT_SECONDS`: default Typst compilation timeout in seconds; defaults to `60` (capped at `110` synchronously and `300` with `async_mode=true`).
 
 ### Jobs and Whisper settings
 

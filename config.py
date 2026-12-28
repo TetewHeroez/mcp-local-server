@@ -142,6 +142,8 @@ LATEX_MAX_RUNS = _setting_int("latex", "max_runs", "LATEX_MAX_RUNS", 3)
 CHKTEX_IGNORE_WARNINGS = _setting_str(
     "latex", "chktex_ignore_warnings", "CHKTEX_IGNORE_WARNINGS", ""
 )
+TYPST_BIN = _setting_str("typst", "bin", "TYPST_BIN", "")
+TYPST_TIMEOUT_SECONDS = _setting_int("typst", "timeout_seconds", "TYPST_TIMEOUT_SECONDS", 60)
 JOBS_DIR = BASE_DIR / ".jobs"
 JOB_MAX_CONCURRENT = _setting_int("jobs", "max_concurrent", "JOB_MAX_CONCURRENT", 1)
 JOB_TTL_HOURS = _setting_float("jobs", "ttl_hours", "JOB_TTL_HOURS", 24.0)

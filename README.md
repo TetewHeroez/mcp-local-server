@@ -13,7 +13,7 @@ MCP Local Server lets an AI client work with files on a Windows computer through
 | Format a thesis | [Word documents](#word-documents) | Heading indices, protected citations, section numbering and the edit preview |
 | Fill a slide template | [PowerPoint presentations](#powerpoint-presentations) | Layout placeholders, shape IDs, overflow warnings and the edit preview |
 | Build a bibliography | [Research citations](#research-citations) · [Mendeley](#mendeley-library) | Missing references, duplicates and incomplete records |
-| Check and build a paper | [LaTeX](#compile-latex-documents) | Citation locations, compiler diagnostics and SyncTeX output |
+| Check and build a paper | [LaTeX](#compile-latex-documents) · [Typst](#compile-typst-documents) | Citation locations, compiler diagnostics and sandboxed `--root` compilation |
 | Review repository changes | [Git and system tools](#git-and-system-tools) | Selected paths, staged changes and the proposed local commit |
 | Run a long task | [Jobs and transcription](#async-jobs-and-local-audio-transcription) | Progress, cancellation and paginated results |
 
@@ -28,9 +28,10 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 | Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
 | PowerPoint | 3 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading and template editing. |
 | LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
+| Typst | 2 | `ENABLE_TYPST_TOOLS=true` enables sandboxed `.typ` compilation and font discovery using the local `typst` CLI. |
 | Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 34 tools. The largest profile exposes 52. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`) and PowerPoint (`ENABLE_PPTX_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+Base exposes 34 tools. The largest profile exposes 54. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`) and Typst (`ENABLE_TYPST_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
 
 ## Setup in two steps
 
@@ -55,7 +56,7 @@ These are prompts for an MCP client. Use paths returned by `list_allowed_dirs`. 
 | `edit_docx`, `edit_pptx`, batch replacement, ZIP extraction, download, Git restore/commit, bibliography append and Mendeley writes | Preview by default. Inspect the affected items, then repeat with `confirm=true` to apply to the current state. |
 | `run_node_cmd` | Shows the proposed command. Confirmation permits execution, including any effects of the selected script. |
 | `create_docx`, `write_file`, `edit_file`, moves and trash | Can change files immediately. Check the destination and any overwrite options first. |
-| `read_docx`, `inspect_pptx`, `read_pptx`, `check_bib_refs`, `mendeley_audit_docx` | Read-only analysis of the source documents. |
+| `read_docx`, `inspect_pptx`, `read_pptx`, `check_bib_refs`, `mendeley_audit_docx`, `list_typst_fonts` | Read-only analysis of the source documents or installed fonts. |
 
 Preview and confirmation are separate calls. If a file or library changes between calls, the confirmed operation sees the newer state.
 
@@ -437,9 +438,18 @@ Compilation always disables shell escape (`--disable-write18` for MiKTeX or `-no
 
 `run_bib` runs `biber` or `bibtex` for a `.tex`, `.aux`, or `.bcf` file inside writable `ALLOWED_DIRS`. With `tool="auto"`, it selects `biber` when `<job>.bcf` exists and falls back to `bibtex` when `<job>.aux` exists; if neither auxiliary file exists yet, it returns an error indicating that `compile_latex` should be run first. Before executing, it checks `--help` on the installed binary and applies only allowlisted flags (`--onlylog` and optional `--validate-datamodel` for `biber`; `-disable-installer` / `--disable-installer` for `bibtex` when supported) without enabling external execution features. Timeouts are capped at `110` seconds and terminate the process tree on Windows. Output is summarized from the `.blg` file into bounded `errors` (max 30), `warnings` (max 30), `missing_citations`, counts, and `log_path` rather than returning the full `.blg` contents.
 
+## Compile Typst documents
+
+With `ENABLE_TYPST_TOOLS=true`, `compile_typst` compiles `.typ` files into `pdf` (default), `png`, or `svg` using the local `typst` CLI (found via `TYPST_BIN` or `PATH`, no extra Python dependencies required).
+
+- **Sandboxing:** Always runs `subprocess` without a shell and passes `--root` pointing to the deepest allowed root directory enclosing `file_path`, preventing `#read` or `#image` from accessing files outside the sandbox.
+- **Paths & permissions:** `file_path` must be a `.typ` file inside `ALLOWED_DIRS` (read-only sources are allowed if `output_path` points to a writable directory). `output_path` defaults to the same directory with the matching format extension and must stay inside a writable allowed root. For multi-page `png`/`svg` exports, page templates such as `{p}` or `{0p}` are supported.
+- **Options & diagnostics:** Supports optional `pages` (e.g. `"1,3-5"`), `ppi` (default `144` for `png`), `timeout_seconds` (up to `110`s synchronously or `300`s with `async_mode=true`), and `--diagnostic-format short` structured `errors`/`warnings` with bounded `stderr`.
+- **Font discovery:** `list_typst_fonts(query=..., max_results=100)` runs `typst fonts` with optional case-insensitive substring filtering and a capped result list.
+
 ## Async jobs and local audio transcription
 
-`compile_latex` and `run_node_cmd` default to `async_mode=false`. With `async_mode=true`, they validate inputs and return `job_id`, `job_type` and `status` when queued. Node commands always preview until `confirm=true`. LaTeX accepts an explicit `timeout_seconds` of up to 300 seconds in background mode and 110 seconds synchronously. Use `job_status(job_id)` to poll, `job_result(job_id)` to read the structured command output in `result`, and `job_cancel(job_id)` to cancel.
+`compile_latex`, `compile_typst` and `run_node_cmd` default to `async_mode=false`. With `async_mode=true`, they validate inputs and return `job_id`, `job_type` and `status` when queued. Node commands always preview until `confirm=true`. LaTeX and Typst accept an explicit `timeout_seconds` of up to 300 seconds in background mode and 110 seconds synchronously. Use `job_status(job_id)` to poll, `job_result(job_id)` to read the structured command output in `result`, and `job_cancel(job_id)` to cancel.
 
 Heavy operations can run asynchronously through the internal job manager stored under `.jobs/`, outside `ALLOWED_DIRS` and `READ_ONLY_DIRS` (ignored by Git). Concurrency is capped by `JOB_MAX_CONCURRENT` (default `1`), finished jobs are pruned after `JOB_TTL_HOURS` (default `24`), and `job_cancel` terminates the tracked worker process tree on Windows. Poll progress with `job_status(job_id)` and retrieve large outputs in chunks with `job_result(job_id, offset=0, limit=15000)`.
 
@@ -556,6 +566,13 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `run_bib` | Runs `biber` or `bibtex` and returns bounded `.blg` diagnostics |
 | `check_bib_refs` | Audits citations, duplicate keys and incomplete BibTeX entries across TeX files |
 
+### Typst
+
+| Tool | Purpose |
+| --- | --- |
+| `compile_typst` | Compiles a `.typ` file to PDF, PNG, or SVG sandboxed to `--root` with structured diagnostics and optional `async_mode` |
+| `list_typst_fonts` | Lists fonts discovered by `typst fonts` with optional substring filtering and result cap |
+
 ## Project structure
 
 `server.py` starts the MCP service. The registry in `tools/__init__.py` selects tool groups at startup. The local web UI is a separate process.
@@ -565,12 +582,13 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `server.py` | Initializes FastMCP, registers tools, and starts the server |
 | `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
 | `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
-| `tools/__init__.py` | Registers the base tools and loads enabled Word, PowerPoint, LaTeX, local AI and Mendeley groups |
+| `tools/__init__.py` | Registers the base tools and loads enabled Word, PowerPoint, LaTeX, Typst, local AI and Mendeley groups |
 | `tools/mendeley.py`, `tools/mendeley_client.py`, `tools/mendeley_audit.py` | Library operations, OAuth client and read-only manuscript comparison |
 | `scripts/mendeley_auth.py` | Local browser authorization for Mendeley |
 | `tools/word/` | Word document reads, editing and creation in `docx.py` |
 | `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py` |
 | `tools/latex/` | Compilation and bibliography commands in `compiler.py`, citation audits in `references.py` |
+| `tools/typst/` | Sandboxed Typst compilation and font listing in `compiler.py` |
 | `tools/citations.py` | Crossref and arXiv metadata lookup and BibTeX previews |
 | `tools/git/` | Local Git operations in `repository.py` |
 | `tools/pdf/` | PDF extraction and rendering in `reader.py`, OCR subprocess in `ocr_worker.py` |

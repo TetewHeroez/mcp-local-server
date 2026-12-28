@@ -29,6 +29,10 @@ timeout_seconds = 90
 max_runs = 3
 chktex_ignore_warnings = ""
 
+[typst]
+bin = ""
+timeout_seconds = 60
+
 [jobs]
 max_concurrent = 1
 ttl_hours = 24

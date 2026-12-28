@@ -5,6 +5,7 @@ DEFAULTS = {
     "ENABLE_PPTX_TOOLS": False,
     "ENABLE_LOCAL_AI_TOOLS": False,
     "ENABLE_LATEX_TOOLS": False,
+    "ENABLE_TYPST_TOOLS": False,
     "ENABLE_MENDELEY_TOOLS": True,
 }
 
