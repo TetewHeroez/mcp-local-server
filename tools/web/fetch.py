@@ -282,5 +282,13 @@ async def download_file(
 
 
 def register_web_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Read bounded text or metadata from a public HTTP(S) URL via GET")(fetch_url)
-    mcp.tool(description="Preview or confirm a bounded public HTTP(S) download with SHA-256")(download_file)
+    from tools.shared.annotations import READ_ONLY_EXTERNAL, WRITE_DESTRUCTIVE_EXTERNAL
+
+    mcp.tool(
+        description="Read bounded text or metadata from a public HTTP(S) URL via GET",
+        annotations=READ_ONLY_EXTERNAL,
+    )(fetch_url)
+    mcp.tool(
+        description="Preview or confirm a bounded public HTTP(S) download with SHA-256",
+        annotations=WRITE_DESTRUCTIVE_EXTERNAL,
+    )(download_file)

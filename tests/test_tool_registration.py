@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from dotenv import load_dotenv
+from fastmcp import FastMCP
 
 import config
 import install
@@ -18,10 +20,12 @@ from tools import register_tools
 class ToolRegistry:
     def __init__(self) -> None:
         self.tools: dict[str, object] = {}
+        self.annotations: dict[str, object] = {}
 
-    def tool(self, description: str = ""):
+    def tool(self, description: str = "", annotations=None):
         def register(function):
             self.tools[function.__name__] = function
+            self.annotations[function.__name__] = annotations
             return function
 
         return register
@@ -229,6 +233,97 @@ class ToolRegistrationTests(unittest.TestCase):
             with self.assertLogs("tools", level="WARNING") as logs:
                 self.assertEqual(self.registered(), BASE)
             self.assertIn("setup.ps1", logs.output[0])
+
+    def test_all_registered_tools_define_valid_annotations(self) -> None:
+        os.environ.update(
+            ENABLE_LATEX_TOOLS="true",
+            ENABLE_TYPST_TOOLS="true",
+            ENABLE_LOCAL_AI_TOOLS="true",
+            ENABLE_WORD_TOOLS="true" if find_spec("docx") is not None else "false",
+            ENABLE_PPTX_TOOLS="true" if find_spec("pptx") is not None else "false",
+            ENABLE_MENDELEY_TOOLS="true",
+            MENDELEY_CLIENT_ID="sample",
+            MENDELEY_CLIENT_SECRET="fixture",
+        )
+        registry = ToolRegistry()
+        register_tools(registry)
+        if find_spec("docx") is None:
+            from tools.mendeley import register_mendeley_tools
+
+            register_mendeley_tools(registry)
+
+        expected_keys = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
+        for name, ann in registry.annotations.items():
+            with self.subTest(tool=name):
+                self.assertIsInstance(ann, dict)
+                self.assertEqual(set(ann), expected_keys)
+                for key in expected_keys:
+                    self.assertIsInstance(ann[key], bool)
+
+        for ro_local in (
+            "list_allowed_dirs",
+            "list_directory",
+            "read_file",
+            "search_files",
+            "git_status",
+            "check_latex",
+            "list_typst_fonts",
+            "job_status",
+        ):
+            self.assertTrue(registry.annotations[ro_local]["readOnlyHint"])
+            self.assertFalse(registry.annotations[ro_local]["destructiveHint"])
+            self.assertFalse(registry.annotations[ro_local]["openWorldHint"])
+
+        for ro_ext in ("fetch_url", "mendeley_list_folders", "mendeley_search_library", "mendeley_audit_docx"):
+            self.assertTrue(registry.annotations[ro_ext]["readOnlyHint"])
+            self.assertTrue(registry.annotations[ro_ext]["openWorldHint"])
+
+        for destructive in ("write_file", "edit_file", "trash_file", "git_restore", "run_pytest", "run_node_cmd"):
+            self.assertFalse(registry.annotations[destructive]["readOnlyHint"])
+            self.assertTrue(registry.annotations[destructive]["destructiveHint"])
+
+    def test_fastmcp_accepts_and_serializes_tool_annotations(self) -> None:
+        os.environ.update(
+            ENABLE_WORD_TOOLS="false",
+            ENABLE_PPTX_TOOLS="false",
+            ENABLE_LATEX_TOOLS="true",
+            ENABLE_TYPST_TOOLS="true",
+            ENABLE_LOCAL_AI_TOOLS="true",
+        )
+        server = FastMCP("test-annotations")
+        register_tools(server)
+        tools = asyncio.run(server.list_tools())
+        by_name = {tool.name: tool for tool in tools}
+
+        self.assertIn("read_file", by_name)
+        self.assertIn("fetch_url", by_name)
+        self.assertIn("trash_file", by_name)
+        for name, tool in by_name.items():
+            with self.subTest(tool=name):
+                self.assertIsNotNone(tool.annotations)
+
+        read_wire = by_name["read_file"].to_mcp_tool().model_dump(
+            by_alias=True, exclude_none=True
+        )["annotations"]
+        self.assertEqual(
+            read_wire,
+            {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
+        )
+        fetch_wire = by_name["fetch_url"].to_mcp_tool().model_dump(
+            by_alias=True, exclude_none=True
+        )["annotations"]
+        self.assertTrue(fetch_wire["readOnlyHint"])
+        self.assertTrue(fetch_wire["openWorldHint"])
+        trash_wire = by_name["trash_file"].to_mcp_tool().model_dump(
+            by_alias=True, exclude_none=True
+        )["annotations"]
+        self.assertFalse(trash_wire["readOnlyHint"])
+        self.assertTrue(trash_wire["destructiveHint"])
 
 
 if __name__ == "__main__":

@@ -379,10 +379,13 @@ async def run_node_cmd(
 
 
 def register_node_cmd_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import WRITE_DESTRUCTIVE_EXTERNAL
+
     mcp.tool(
         description=(
             "Preview or confirm running restricted npm, npx, or pnpm commands "
             "inside an allowed read-write project directory without shell access. "
             "Use async_mode for confirmed background jobs"
-        )
+        ),
+        annotations=WRITE_DESTRUCTIVE_EXTERNAL,
     )(run_node_cmd)

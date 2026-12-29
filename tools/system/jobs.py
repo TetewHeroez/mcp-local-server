@@ -582,12 +582,17 @@ def job_cancel(job_id: str) -> dict[str, Any]:
 
 
 def register_job_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_DESTRUCTIVE_LOCAL
+
     mcp.tool(
-        description="Return status, timestamps, progress, and error summary for an async job"
+        description="Return status, timestamps, progress, and error summary for an async job",
+        annotations=READ_ONLY_LOCAL,
     )(job_status)
     mcp.tool(
-        description="Return structured command results or paginated text for a completed job"
+        description="Return structured command results or paginated text for a completed job",
+        annotations=READ_ONLY_LOCAL,
     )(job_result)
     mcp.tool(
-        description="Cancel a queued or running async job and terminate its worker process tree"
+        description="Cancel a queued or running async job and terminate its worker process tree",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(job_cancel)

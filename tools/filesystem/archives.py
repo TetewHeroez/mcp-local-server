@@ -206,5 +206,13 @@ def extract_zip(
 
 
 def register_archive_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Create a bounded ZIP from allowed files and directories")(archive_zip)
-    mcp.tool(description="Preview ZIP entries and conflicts, then confirm safe extraction")(extract_zip)
+    from tools.shared.annotations import WRITE_DESTRUCTIVE_LOCAL, WRITE_LOCAL
+
+    mcp.tool(
+        description="Create a bounded ZIP from allowed files and directories",
+        annotations=WRITE_LOCAL,
+    )(archive_zip)
+    mcp.tool(
+        description="Preview ZIP entries and conflicts, then confirm safe extraction",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
+    )(extract_zip)

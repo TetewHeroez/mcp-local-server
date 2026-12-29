@@ -623,18 +623,25 @@ def git_commit(
 
 
 def register_git_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Return a bounded structured Git status for an allowed repository")(
-        git_status
-    )
-    mcp.tool(description="Return a bounded safe diff for an allowed Git repository")(
-        git_diff
-    )
-    mcp.tool(description="Return recent structured commit history for an allowed repository")(
-        git_log
-    )
-    mcp.tool(description="Preview or confirm restoring selected paths in an allowed Git repository")(
-        git_restore
-    )
-    mcp.tool(description="Preview or confirm a local Git commit of selected or all changes")(
-        git_commit
-    )
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_DESTRUCTIVE_LOCAL
+
+    mcp.tool(
+        description="Return a bounded structured Git status for an allowed repository",
+        annotations=READ_ONLY_LOCAL,
+    )(git_status)
+    mcp.tool(
+        description="Return a bounded safe diff for an allowed Git repository",
+        annotations=READ_ONLY_LOCAL,
+    )(git_diff)
+    mcp.tool(
+        description="Return recent structured commit history for an allowed repository",
+        annotations=READ_ONLY_LOCAL,
+    )(git_log)
+    mcp.tool(
+        description="Preview or confirm restoring selected paths in an allowed Git repository",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
+    )(git_restore)
+    mcp.tool(
+        description="Preview or confirm a local Git commit of selected or all changes",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
+    )(git_commit)

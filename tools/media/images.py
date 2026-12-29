@@ -146,10 +146,16 @@ def optimize_image(
 
 
 def register_image_tools(mcp: FastMCP) -> None:
-    mcp.tool(description="Inspect image dimensions, format and metadata presence.")(inspect_image)
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_LOCAL
+
+    mcp.tool(
+        description="Inspect image dimensions, format and metadata presence.",
+        annotations=READ_ONLY_LOCAL,
+    )(inspect_image)
     mcp.tool(
         description=(
             "Crop [left, top, right, bottom], fit within maximum dimensions and save "
             "the first frame as PNG, JPEG or WebP without EXIF metadata."
-        )
+        ),
+        annotations=WRITE_LOCAL,
     )(optimize_image)

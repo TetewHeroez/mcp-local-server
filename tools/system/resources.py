@@ -108,8 +108,11 @@ def system_resources() -> dict[str, Any]:
 
 
 def register_system_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import READ_ONLY_LOCAL
+
     mcp.tool(
         description=(
             "Report system memory, swap, allowed-root drive capacity, and basic OCR worker status"
-        )
+        ),
+        annotations=READ_ONLY_LOCAL,
     )(system_resources)

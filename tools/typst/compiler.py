@@ -706,5 +706,7 @@ async def list_typst_fonts(
 
 
 def register_typst_tools(mcp: FastMCP) -> None:
-    mcp.tool(description=compile_typst.__doc__)(compile_typst)
-    mcp.tool(description=list_typst_fonts.__doc__)(list_typst_fonts)
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_LOCAL
+
+    mcp.tool(description=compile_typst.__doc__, annotations=WRITE_LOCAL)(compile_typst)
+    mcp.tool(description=list_typst_fonts.__doc__, annotations=READ_ONLY_LOCAL)(list_typst_fonts)

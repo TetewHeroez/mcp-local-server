@@ -243,4 +243,6 @@ async def fetch_citation(
 
 
 def register_citation_tools(mcp: FastMCP) -> None:
-    mcp.tool(description=fetch_citation.__doc__)(fetch_citation)
+    from tools.shared.annotations import WRITE_EXTERNAL
+
+    mcp.tool(description=fetch_citation.__doc__, annotations=WRITE_EXTERNAL)(fetch_citation)

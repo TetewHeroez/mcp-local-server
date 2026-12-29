@@ -1879,14 +1879,22 @@ def create_docx(
 
 
 def register_docx_tools(mcp: FastMCP) -> None:
-    mcp.tool(description=read_docx.__doc__)(read_docx)
+    from tools.shared.annotations import (
+        READ_ONLY_LOCAL,
+        WRITE_DESTRUCTIVE_LOCAL,
+        WRITE_LOCAL,
+    )
+
+    mcp.tool(description=read_docx.__doc__, annotations=READ_ONLY_LOCAL)(read_docx)
     mcp.tool(
         description=(
             "Preview Word edits, including insert_toc, insert_caption and insert_lof_lot for automatic lists. "
             "Use original paragraph indices and current table/row indices. Repeat with confirm=true. "
             "Omit output_path for in-place edits or supply a writable .docx copy."
-        )
+        ),
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(edit_docx)
     mcp.tool(
-        description="Create a .docx with Times New Roman by default from styled blocks and allowed local images."
+        description="Create a .docx with Times New Roman by default from styled blocks and allowed local images.",
+        annotations=WRITE_LOCAL,
     )(create_docx)

@@ -430,9 +430,12 @@ def transcribe_audio(
 
 
 def register_audio_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import WRITE_LOCAL_IDEMPOTENT
+
     mcp.tool(
         description=(
             "Transcribe an allowed audio file locally with faster-whisper as an async job "
             "and retrieve output with job_status and job_result"
-        )
+        ),
+        annotations=WRITE_LOCAL_IDEMPOTENT,
     )(transcribe_audio)

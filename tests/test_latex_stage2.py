@@ -17,7 +17,7 @@ class ToolRegistry:
     def __init__(self) -> None:
         self.tools: dict[str, object] = {}
 
-    def tool(self, description: str = ""):
+    def tool(self, description: str = "", annotations=None):
         def register(function):
             self.tools[function.__name__] = function
             return function

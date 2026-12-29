@@ -237,37 +237,56 @@ def hash_file(file_path: str) -> dict[str, str | int]:
 
 
 def register_file_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import (
+        READ_ONLY_LOCAL,
+        WRITE_DESTRUCTIVE_LOCAL,
+        WRITE_LOCAL_IDEMPOTENT,
+    )
+
     mcp.tool(
         description=(
             "List allowed root directories and indicate whether each is read-only "
             "or read-write"
-        )
+        ),
+        annotations=READ_ONLY_LOCAL,
     )(list_allowed_dirs)
     mcp.tool(
-        description="List non-sensitive files and subdirectories in an allowed directory"
+        description="List non-sensitive files and subdirectories in an allowed directory",
+        annotations=READ_ONLY_LOCAL,
     )(list_directory)
     mcp.tool(
-        description="Read a UTF-8 text file with an optional line range and line numbers"
+        description="Read a UTF-8 text file with an optional line range and line numbers",
+        annotations=READ_ONLY_LOCAL,
     )(read_file)
     mcp.tool(
-        description="Create or overwrite a non-sensitive UTF-8 text file in an allowed directory"
+        description="Create or overwrite a non-sensitive UTF-8 text file in an allowed directory",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(write_file)
     mcp.tool(
-        description="Replace specific text in a non-sensitive UTF-8 text file"
+        description="Replace specific text in a non-sensitive UTF-8 text file",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(edit_file)
     mcp.tool(
-        description="Get a file's type, size, modification time, and line count"
+        description="Get a file's type, size, modification time, and line count",
+        annotations=READ_ONLY_LOCAL,
     )(get_file_info)
     mcp.tool(
-        description="Create a directory and any missing parent directories in an allowed location"
+        description="Create a directory and any missing parent directories in an allowed location",
+        annotations=WRITE_LOCAL_IDEMPOTENT,
     )(create_directory)
     mcp.tool(
-        description="Move a file between allowed directories while protecting sensitive files"
+        description="Move a file between allowed directories while protecting sensitive files",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(move_file)
-    mcp.tool(description="Move a file or directory to the Windows Recycle Bin")(trash_file)
     mcp.tool(
-        description="Copy a file between allowed directories while protecting sensitive files"
+        description="Move a file or directory to the Windows Recycle Bin",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
+    )(trash_file)
+    mcp.tool(
+        description="Copy a file between allowed directories while protecting sensitive files",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(copy_file)
     mcp.tool(
-        description="Calculate the SHA-256 hash of a file without loading it into memory"
+        description="Calculate the SHA-256 hash of a file without loading it into memory",
+        annotations=READ_ONLY_LOCAL,
     )(hash_file)

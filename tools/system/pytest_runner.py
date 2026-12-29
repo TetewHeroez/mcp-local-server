@@ -407,10 +407,13 @@ async def run_pytest(
 
 
 def register_pytest_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import WRITE_DESTRUCTIVE_LOCAL
+
     mcp.tool(
         description=(
             "Preview (confirm=false) or run pytest (confirm=true) inside an allowed read-write "
             "project directory without shell access, using a sanitized environment and disabled "
             "cacheprovider. Use async_mode=true for longer full-suite runs."
-        )
+        ),
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(run_pytest)

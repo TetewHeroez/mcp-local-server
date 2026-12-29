@@ -1148,13 +1148,16 @@ def edit_pptx(
 
 
 def register_pptx_tools(mcp: FastMCP) -> None:
-    mcp.tool(description=inspect_pptx.__doc__)(inspect_pptx)
-    mcp.tool(description=read_pptx.__doc__)(read_pptx)
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_DESTRUCTIVE_LOCAL
+
+    mcp.tool(description=inspect_pptx.__doc__, annotations=READ_ONLY_LOCAL)(inspect_pptx)
+    mcp.tool(description=read_pptx.__doc__, annotations=READ_ONLY_LOCAL)(read_pptx)
     mcp.tool(
         description=(
             "Preview (confirm=false) or apply (confirm=true) structured edits to a .pptx copy: "
             "add_slide, set_text (preserves template run styles + normAutofit), replace_text "
             "(handles cross-run placeholders), set_table, insert_image (fits proportionally), "
             "set_notes, delete_slide, and reorder_slides."
-        )
+        ),
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(edit_pptx)

@@ -265,12 +265,17 @@ def search_replace_batch(
 
 
 def register_search_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_DESTRUCTIVE_LOCAL
+
     mcp.tool(
-        description="Preview recursive UTF-8 replacements, then repeat with confirm=true to apply"
+        description="Preview recursive UTF-8 replacements, then repeat with confirm=true to apply",
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(search_replace_batch)
     mcp.tool(
-        description="Search for names or content in non-sensitive files within allowed directories"
+        description="Search for names or content in non-sensitive files within allowed directories",
+        annotations=READ_ONLY_LOCAL,
     )(search_files)
     mcp.tool(
-        description="Display a compact directory tree for allowed locations"
+        description="Display a compact directory tree for allowed locations",
+        annotations=READ_ONLY_LOCAL,
     )(get_tree)

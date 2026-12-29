@@ -1637,23 +1637,28 @@ async def run_bib(
 
 
 def register_latex_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_LOCAL
+
     mcp.tool(
         description=(
             "Compile a trusted .tex document inside allowed writable directories "
             "with shell escape disabled and return structured PDF and log diagnostics. "
             "Use async_mode for background jobs up to 300 seconds"
-        )
+        ),
+        annotations=WRITE_LOCAL,
     )(compile_latex)
     mcp.tool(
         description=(
             "Lint a .tex document inside allowed directories with chktex using "
             "fixed safe flags and return structured issues"
-        )
+        ),
+        annotations=READ_ONLY_LOCAL,
     )(check_latex)
-    mcp.tool(description=check_bib_refs.__doc__)(check_bib_refs)
+    mcp.tool(description=check_bib_refs.__doc__, annotations=READ_ONLY_LOCAL)(check_bib_refs)
     mcp.tool(
         description=(
             "Run biber or bibtex for a .tex, .aux, or .bcf file inside allowed "
             "writable directories and return bounded .blg diagnostics"
-        )
+        ),
+        annotations=WRITE_LOCAL,
     )(run_bib)

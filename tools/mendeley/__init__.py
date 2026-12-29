@@ -375,8 +375,19 @@ async def mendeley_audit_docx(file_path: str, folder_id: str | None = None) -> d
 
 
 def register_mendeley_tools(mcp: FastMCP) -> None:
-    for tool in (
-        mendeley_list_folders, mendeley_create_folder, mendeley_search_library,
-        mendeley_add_document, mendeley_update_document, mendeley_audit_docx,
-    ):
-        mcp.tool(description=tool.__doc__)(tool)
+    from tools.shared.annotations import (
+        READ_ONLY_EXTERNAL,
+        WRITE_DESTRUCTIVE_EXTERNAL,
+        WRITE_EXTERNAL,
+    )
+
+    annotated_tools = (
+        (mendeley_list_folders, READ_ONLY_EXTERNAL),
+        (mendeley_create_folder, WRITE_EXTERNAL),
+        (mendeley_search_library, READ_ONLY_EXTERNAL),
+        (mendeley_add_document, WRITE_EXTERNAL),
+        (mendeley_update_document, WRITE_DESTRUCTIVE_EXTERNAL),
+        (mendeley_audit_docx, READ_ONLY_EXTERNAL),
+    )
+    for tool, annotations in annotated_tools:
+        mcp.tool(description=tool.__doc__, annotations=annotations)(tool)

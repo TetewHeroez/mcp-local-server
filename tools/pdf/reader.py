@@ -840,29 +840,37 @@ async def read_pdf(
 
 
 def register_pdf_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import READ_ONLY_LOCAL, WRITE_LOCAL_IDEMPOTENT
+
     mcp.tool(
         description=(
             "Extract text from a PDF page range, with optional YomiToku OCR for "
             "scanned pages and text-only structured results"
-        )
+        ),
+        annotations=READ_ONLY_LOCAL,
     )(read_pdf)
     mcp.tool(
         description=(
             "Inspect page text coverage in an allowed PDF without starting OCR"
-        )
+        ),
+        annotations=READ_ONLY_LOCAL,
     )(inspect_pdf)
     mcp.tool(
         description=(
             "Render PDF pages (e.g. '1,3-5') as PNG files in a writable folder, "
             "replacing previous renders of the same name and returning metadata."
-        )
+        ),
+        annotations=WRITE_LOCAL_IDEMPOTENT,
     )(render_pdf_page)
 
 
 def register_ocr_tools(mcp: FastMCP) -> None:
+    from tools.shared.annotations import WRITE_DESTRUCTIVE_LOCAL
+
     mcp.tool(
         description=(
             "Remove expired or all files inside the internal OCR cache directory "
             "with optional dry-run reporting"
-        )
+        ),
+        annotations=WRITE_DESTRUCTIVE_LOCAL,
     )(clear_ocr_cache)
