@@ -7,8 +7,8 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from config import SENSITIVE_FILE_PATTERNS, get_allowed_dirs, is_path_read_only
-from security import ensure_not_git_metadata, ensure_not_sensitive, resolve_safe_path
+from config import get_allowed_dirs, is_path_read_only
+from security import ensure_not_git_metadata, ensure_not_sensitive, is_sensitive_filename, resolve_safe_path
 
 _MAX_GIT_OUTPUT_BYTES = 2 * 1024 * 1024
 _MAX_STATUS_ITEMS = 500
@@ -96,11 +96,7 @@ def _git_command(
 def _is_sensitive_relative(path: str) -> bool:
     parts = PurePosixPath(path.replace("\\", "/")).parts
     return any(
-        part.casefold() == ".git"
-        or any(
-            fnmatch.fnmatchcase(part.lower(), pattern)
-            for pattern in SENSITIVE_FILE_PATTERNS
-        )
+        part.casefold() == ".git" or is_sensitive_filename(part)
         for part in parts
     )
 

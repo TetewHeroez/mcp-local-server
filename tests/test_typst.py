@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import config
 from tools import register_tools
 from tools.system import jobs
 from tools.typst import compiler as typst
@@ -76,7 +77,9 @@ class TypstToolsTests(unittest.TestCase):
         )
 
     def test_registration_respects_enable_typst_tools_flag(self) -> None:
-        with patch.dict(os.environ, {"ENABLE_WORD_TOOLS": "false"}, clear=False):
+        with patch.object(config, "LOCAL_CONFIG_FILE", self.temp / "local.toml"), patch.object(
+            config, "ENV_FILE", self.temp / ".env"
+        ), patch.dict(os.environ, {"ENABLE_WORD_TOOLS": "false"}, clear=False):
             os.environ.pop("ENABLE_TYPST_TOOLS", None)
             reg_default = _DummyRegistry()
             register_tools(reg_default)

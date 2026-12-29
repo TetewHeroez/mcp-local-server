@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest.mock import AsyncMock, patch
 
 from tools import mendeley
-from tools.mendeley_client import MendeleyError
+from tools.mendeley.client import MendeleyError
 
 
 DOI = "10.1234/alpha"

@@ -12,6 +12,7 @@ from tools.media.images import register_image_tools
 from tools.pdf.reader import register_pdf_tools
 from tools.system.jobs import register_job_tools
 from tools.system.node_cmd import register_node_cmd_tools
+from tools.system.pytest_runner import register_pytest_tools
 from tools.system.resources import register_system_tools
 from tools.web.fetch import register_web_tools
 
@@ -68,6 +69,7 @@ def register_tools(mcp: FastMCP) -> None:
     if typst_enabled:
         register_typst_tools(mcp)
     register_node_cmd_tools(mcp)
+    register_pytest_tools(mcp)
     register_git_tools(mcp)
     register_system_tools(mcp)
     register_job_tools(mcp)

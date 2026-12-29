@@ -23,7 +23,7 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 
 | Tool group | Count | Availability |
 | --- | ---: | --- |
-| Base | 34 | Every profile. Includes files, Git, PDF text extraction and rendering, images, ZIP, web access, DOI/arXiv lookup, Node, resources, and jobs. |
+| Base | 35 | Every profile. Includes files, Git, PDF text extraction and rendering, images, ZIP, web access, DOI/arXiv lookup, Node, pytest, resources, and jobs. |
 | Local AI | 2 | `ENABLE_LOCAL_AI_TOOLS=true` enables OCR in `read_pdf` and adds `clear_ocr_cache` and `transcribe_audio`. |
 | Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
 | PowerPoint | 3 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading and template editing. |
@@ -31,11 +31,11 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 | Typst | 2 | `ENABLE_TYPST_TOOLS=true` enables sandboxed `.typ` compilation and font discovery using the local `typst` CLI. |
 | Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 34 tools. The largest profile exposes 54. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`) and Typst (`ENABLE_TYPST_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+Base exposes 35 tools. The largest profile exposes 55. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`) and Typst (`ENABLE_TYPST_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
 
 ## Setup in two steps
 
-1. Copy `.env.example` to `.env` on first use. Configure the workspace and `ENABLE_*` flags. See [workspace configuration](TUTORIAL.md#create-a-local-workspace).
+1. Copy `.env.example` to `.env` for secrets and host/port settings, and configure workspace roots plus optional modules in `local.toml` (copied from `local.toml.example`, managed via the local Web UI `ui.py`, or kept in `.env` as a legacy fallback). See [workspace configuration](TUTORIAL.md#create-a-local-workspace).
 2. Run `.\setup.ps1` from PowerShell with uv installed. Restart MCP after changing profiles.
 
 The script maps Word, PowerPoint and local AI to the `word`, `pptx` and `ai` extras in `pyproject.toml`. Exact synchronization removes unused packages from the project environment. Use `.\setup.ps1 -DryRun` to preview the selection or `.\setup.ps1 -PruneCache` to prune unused uv cache entries after a successful sync. [Profile details and CLI alternatives](TUTORIAL.md#installation-profiles).
@@ -54,7 +54,7 @@ These are prompts for an MCP client. Use paths returned by `list_allowed_dirs`. 
 | Operation | What happens on the first call |
 | --- | --- |
 | `edit_docx`, `edit_pptx`, batch replacement, ZIP extraction, download, Git restore/commit, bibliography append and Mendeley writes | Preview by default. Inspect the affected items, then repeat with `confirm=true` to apply to the current state. |
-| `run_node_cmd` | Shows the proposed command. Confirmation permits execution, including any effects of the selected script. |
+| `run_node_cmd`, `run_pytest` | Shows the proposed command. Confirmation permits execution, including any effects of the selected script or test suite. |
 | `create_docx`, `write_file`, `edit_file`, moves and trash | Can change files immediately. Check the destination and any overwrite options first. |
 | `read_docx`, `inspect_pptx`, `read_pptx`, `check_bib_refs`, `mendeley_audit_docx`, `list_typst_fonts` | Read-only analysis of the source documents or installed fonts. |
 
@@ -62,7 +62,7 @@ Preview and confirmation are separate calls. If a file or library changes betwee
 
 ## Security and data flow
 
-- **Files.** `ALLOWED_DIRS` defines the roots. `READ_ONLY_DIRS` protects each listed directory and all descendants. Sensitive filenames and direct changes to Git metadata are blocked. Text reads are limited to 2 MiB. The local UI can change the allowed roots, so keep it on loopback.
+- **Files.** `local.toml` (`[workspace].allowed_dirs` and `read_only_dirs`, with `.env` fallback) defines the roots and protects read-only subtrees. Sensitive filenames (`.env`, `.env.*` except `.env.example`, keys, and token files) and direct changes to Git metadata are blocked. Text reads are limited to 2 MiB. The local UI manages `local.toml` (directories and module toggles) without exposing `.env` secrets, so keep it on loopback.
 - **Commands.** The server exposes specific Git, Node and LaTeX operations. Project scripts and TeX sources can execute code or access resources with the server account's privileges. Use trusted projects and a Windows account with limited permissions.
 - **Network.** File processing, DOCX/PPTX editing, OCR and transcription run locally. Initial model downloads require network access. Web tools contact requested public sites. Citation lookups send identifiers to Crossref or arXiv. Mendeley tools access the authorized cloud library. Tool results, including extracted text, go to the calling MCP client.
 - **Remote access.** A random endpoint path and host checks help with routing. Anyone with endpoint access can invoke the available tools. Authenticate remote clients, keep the management UI private, and protect the job, cache and token files. See [remote access](TUTORIAL.md#remote-access-with-cloudflare).
@@ -449,11 +449,11 @@ With `ENABLE_TYPST_TOOLS=true`, `compile_typst` compiles `.typ` files into `pdf`
 
 ## Async jobs and local audio transcription
 
-`compile_latex`, `compile_typst` and `run_node_cmd` default to `async_mode=false`. With `async_mode=true`, they validate inputs and return `job_id`, `job_type` and `status` when queued. Node commands always preview until `confirm=true`. LaTeX and Typst accept an explicit `timeout_seconds` of up to 300 seconds in background mode and 110 seconds synchronously. Use `job_status(job_id)` to poll, `job_result(job_id)` to read the structured command output in `result`, and `job_cancel(job_id)` to cancel.
+`compile_latex`, `compile_typst`, `run_node_cmd` and `run_pytest` default to `async_mode=false`. With `async_mode=true`, they validate inputs and return `job_id`, `job_type` and `status` when queued. Node and pytest commands always preview until `confirm=true`. LaTeX and Typst accept an explicit `timeout_seconds` of up to 300 seconds in background mode and 110 seconds synchronously. Use `job_status(job_id)` to poll, `job_result(job_id)` to read the structured command output in `result`, and `job_cancel(job_id)` to cancel.
 
 Heavy operations can run asynchronously through the internal job manager stored under `.jobs/`, outside `ALLOWED_DIRS` and `READ_ONLY_DIRS` (ignored by Git). Concurrency is capped by `JOB_MAX_CONCURRENT` (default `1`), finished jobs are pruned after `JOB_TTL_HOURS` (default `24`), and `job_cancel` terminates the tracked worker process tree on Windows. Poll progress with `job_status(job_id)` and retrieve large outputs in chunks with `job_result(job_id, offset=0, limit=15000)`.
 
-The job tools stay available in Base for Node and LaTeX jobs. `transcribe_audio` requires `ENABLE_LOCAL_AI_TOOLS=true`. OCR and transcription check their packages independently. If either is missing, the affected feature returns a prompt to run `.\setup.ps1` and the other remains usable.
+The job tools stay available in Base for Node, pytest, LaTeX and Typst jobs. `transcribe_audio` requires `ENABLE_LOCAL_AI_TOOLS=true`. OCR and transcription check their packages independently. If either is missing, the affected feature returns a prompt to run `.\setup.ps1` and the other remains usable.
 
 `transcribe_audio` transcribes allowed audio files (`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`) inside `ALLOWED_DIRS` using `faster-whisper` in an isolated subprocess communicating over stdin/stdout (no extra network ports). Results are cached under `.transcribe_cache/` (outside configured roots and ignored by Git) keyed by the file's SHA-256 hash plus `model`, `language`, `vad_filter`, and `compute_type`. On a cache miss, it queues an async job and returns `job_id` immediately to avoid long HTTP/tunnel timeouts. The worker loads the model lazily, streams segment progress into job status, reports clear profile details on out-of-memory errors, and terminates after the job completes, fails, is cancelled, or stays idle past `WHISPER_WORKER_IDLE_SECONDS`, returning CTranslate2 memory to the OS.
 
@@ -467,7 +467,7 @@ The job tools stay available in Base for Node and LaTeX jobs. `transcribe_audio`
 
 ## MCP tools
 
-The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX appear in their own groups. See [How it works](#how-it-works) for availability.
+The first four tables list the 35 base tools. Local AI, Word, PowerPoint, Mendeley, LaTeX and Typst appear in their own groups. See [How it works](#how-it-works) for availability.
 
 ### Files and search
 
@@ -518,6 +518,7 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `git_restore` | Previews or confirms restoring selected repository paths |
 | `git_commit` | Previews or confirms a local commit of selected changes |
 | `run_node_cmd` | Previews or runs restricted Node commands synchronously or in a job |
+| `run_pytest` | Previews or runs `pytest` inside an allowed read-write directory with sanitized env, disabled cacheprovider, and optional `async_mode` |
 | `system_resources` | Reports memory, swap, allowed-drive space, and OCR worker status |
 | `job_status` | Returns async job status, timestamps, progress, and error summary |
 | `job_result` | Returns structured command output or paginated transcription text |
@@ -580,10 +581,10 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | File | Purpose |
 | --- | --- |
 | `server.py` | Initializes FastMCP, registers tools, and starts the server |
-| `config.py` | Loads environment settings, hot-reloads allowed and read-only directories, and defines limits |
-| `security.py` | Validates paths, blocks sensitive files, and provides shared text I/O helpers |
+| `config.py` | Loads `.env`, `local.toml`, and `settings.toml`, hot-reloads allowed and read-only directories, and defines limits |
+| `security.py` | Validates paths, blocks sensitive files (with `.env.example` exempted), and provides shared text I/O helpers |
 | `tools/__init__.py` | Registers the base tools and loads enabled Word, PowerPoint, LaTeX, Typst, local AI and Mendeley groups |
-| `tools/mendeley.py`, `tools/mendeley_client.py`, `tools/mendeley_audit.py` | Library operations, OAuth client and read-only manuscript comparison |
+| `tools/mendeley/` | Library operations in `__init__.py`, OAuth client in `client.py`, and read-only manuscript comparison in `audit.py` |
 | `scripts/mendeley_auth.py` | Local browser authorization for Mendeley |
 | `tools/word/` | Word document reads, editing and creation in `docx.py` |
 | `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py` |
@@ -595,11 +596,11 @@ The first four tables list the 34 base tools. Local AI, Word, Mendeley and LaTeX
 | `tools/filesystem/` | File operations, search, batch replacement and ZIP archives |
 | `tools/media/` | Image processing, audio transcription and the Whisper worker |
 | `tools/web/` | Public HTTP(S) text retrieval and downloads |
-| `tools/system/` | System resources, background jobs and Node commands |
+| `tools/system/` | System resources, background jobs, Node commands and `pytest_runner.py` |
 | `tools/shared/` | Path checks and atomic output in `safe_io.py`, bibliography parsing in `bibtex.py` |
-| `ui.py`, `ui.html` | Local web UI |
+| `ui.py`, `ui.html` | Local web control panel for toggling modules, managing `RW`/`RO` roots in `local.toml`, and editing text files |
 | `pyproject.toml`, `uv.lock`, `requirements*.txt` | Project metadata, locked dependencies, and pip installation profiles |
-| `.env.example` | Local configuration template |
+| `.env.example`, `local.toml.example` | Templates for local secrets/ports (`.env`) and non-secret workspace/module toggles (`local.toml`) |
 | `launcher.js` | Forwards process output and signals for PM2 |
 | `ecosystem.config.example.js` | PM2 and Cloudflare Tunnel process template |
 | `setup.ps1`, `scripts/sync_env.py`, `scripts/tool_flags.py` | Synchronize uv extras using the same flags and defaults as the server. |

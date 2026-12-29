@@ -1,37 +1,27 @@
 """Synchronize the project's optional dependencies before the server starts."""
 
 import argparse
-import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 if __package__:
-    from .tool_flags import DEFAULTS, parse_flag
+    from .tool_flags import resolve_tool_flags
 else:
-    from tool_flags import DEFAULTS, parse_flag
+    from tool_flags import resolve_tool_flags
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def read_flags(path: Path) -> dict[str, bool]:
-    values = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        key, separator, value = line.partition("=")
-        key = key.strip().removeprefix("export ").strip().strip("'")
-        if key in DEFAULTS and separator:
-            value = value.strip()
-            if value.startswith(("'", '"')):
-                quoted = re.fullmatch(r"""(['"])(.*?)\1\s*(?:#.*)?""", value)
-                if not quoted:
-                    raise ValueError(f"Invalid quote in {key}.")
-                value = quoted.group(2)
-            else:
-                value = re.sub(r"\s+#.*$", "", value)
-            values[key] = value
-    return {key: parse_flag(key, os.getenv(key, values.get(key))) for key in DEFAULTS}
+def read_flags(
+    env_path: Path,
+    local_toml_path: Path | None = None,
+) -> dict[str, bool]:
+    local_path = local_toml_path if local_toml_path is not None else env_path.parent / "local.toml"
+    if not env_path.is_file() and not local_path.is_file():
+        raise FileNotFoundError(str(env_path))
+    return resolve_tool_flags(local_path, env_path, use_environment=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,9 +32,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        flags = read_flags(ROOT / ".env")
+        flags = read_flags(ROOT / ".env", ROOT / "local.toml")
     except FileNotFoundError:
-        parser.error("Missing .env. Copy .env.example to .env and configure the tool flags first.")
+        parser.error(
+            "Missing .env and local.toml. Copy .env.example to .env (or configure local.toml via the UI) first."
+        )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

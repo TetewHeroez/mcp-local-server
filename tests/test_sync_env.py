@@ -71,6 +71,31 @@ class SyncEnvTests(unittest.TestCase):
         self.assertIn("ENABLE_LOCAL_AI_TOOLS=false", output)
         self.assertNotIn("private-fixture", output)
 
+    def test_local_toml_overrides_dotenv_and_supports_local_toml_only(self) -> None:
+        # local.toml alone works even when .env is absent
+        (self.root / "local.toml").write_text(
+            "[tools]\nword = false\npptx = true\nlocal_ai = false\ntypst = true\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(sync_env.main([]), 0)
+        self.run.assert_called_once_with(["uv", "sync", "--extra", "pptx"], cwd=self.root, check=True)
+
+        # local.toml overrides .env values
+        self.configure("ENABLE_WORD_TOOLS=true\nENABLE_PPTX_TOOLS=false\nENABLE_LOCAL_AI_TOOLS=true")
+        self.run.reset_mock()
+        self.assertEqual(sync_env.main([]), 0)
+        self.run.assert_called_once_with(["uv", "sync", "--extra", "pptx"], cwd=self.root, check=True)
+
+        # Process environment still overrides local.toml
+        os.environ["ENABLE_LOCAL_AI_TOOLS"] = "true"
+        self.run.reset_mock()
+        self.assertEqual(sync_env.main([]), 0)
+        self.run.assert_called_once_with(
+            ["uv", "sync", "--extra", "pptx", "--extra", "ai"],
+            cwd=self.root,
+            check=True,
+        )
+
     def test_missing_or_invalid_config_stops_before_sync(self) -> None:
         for content, message in ((None, ".env.example"), ("ENABLE_LOCAL_AI_TOOLS=maybe", "ENABLE_LOCAL_AI_TOOLS")):
             with self.subTest(content=content), patch("sys.stderr", new_callable=StringIO) as error:

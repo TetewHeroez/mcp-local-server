@@ -77,23 +77,24 @@ The random path is generated locally. Keep it private. In `.env`, use semicolons
 
 ## Installation profiles
 
-**1. Configure `.env`.** The [workspace example](#create-a-local-workspace) already creates it with local paths. For manual setup, copy the template once and edit the workspace settings and flags:
+**1. Configure `.env` and `local.toml`.** The [workspace example](#create-a-local-workspace) creates `.env` with local paths and secrets. Non-secret workspace directories (`allowed_dirs`, `read_only_dirs`) and optional module toggles can live in gitignored `local.toml` (copied from `local.toml.example` or managed through the [local web UI](#optional-local-ui)), while `.env` keeps secrets and ports. Existing `ENABLE_*` / `ALLOWED_DIRS` / `READ_ONLY_DIRS` entries in `.env` remain supported as a fallback:
 
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
+if (!(Test-Path local.toml)) { Copy-Item local.toml.example local.toml }
+notepad local.toml
 ```
 
-| Setting | Missing or blank | Effect |
+| `local.toml` (`[tools]`) / `.env` flag | Missing or blank | Effect |
 | --- | --- | --- |
-| `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. The template explicitly sets `false` for a lightweight Base install. |
-| `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
-| `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
-| `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
-| `ENABLE_TYPST_TOOLS` | `false` | Registers Typst tools using Base packages and the local `typst` CLI. See [Typst CLI](#typst-cli). |
-| `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
+| `word` / `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. Both templates explicitly set `false` for a lightweight Base install. |
+| `pptx` / `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
+| `local_ai` / `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
+| `latex` / `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
+| `typst` / `ENABLE_TYPST_TOOLS` | `false` | Registers Typst tools using Base packages and the local `typst` CLI. See [Typst CLI](#typst-cli). |
+| `mendeley` / `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
 
-Use `1/0`, `true/false`, `yes/no` or `on/off`. Case and surrounding spaces are ignored. Process environment variables take precedence in both the script and server. Use literal booleans for these flags.
+Precedence for tool toggles is: **process environment variables > `local.toml` > `.env` > built-in defaults**. In `.env`, use `1/0`, `true/false`, `yes/no` or `on/off`. In `local.toml`, use native TOML booleans (`true` / `false`).
 
 **2. Synchronize packages.** Stop the server before changing packages. Run:
 
@@ -143,7 +144,7 @@ asyncio.run(check())
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-Expect 34 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, LaTeX adds 4, local AI adds 2, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
+Expect 35 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, PowerPoint adds 3, LaTeX adds 4, Typst adds 2, local AI adds 2, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
 
 ### Connect an MCP client
 
@@ -175,7 +176,7 @@ The CLI configuration above is sufficient. To browse files and manage allowed ro
 .\.venv\Scripts\python.exe ui.py
 ```
 
-Open `http://127.0.0.1:8001` locally. Keep the UI on loopback. Its controls update `ALLOWED_DIRS` in `.env`. Maintain `READ_ONLY_DIRS` separately. Do not publish the UI port through a tunnel.
+Open `http://127.0.0.1:8001` locally. Keep the UI on loopback. Its controls write non-secret workspace settings (`allowed_dirs`, `read_only_dirs` with per-folder `RW`/`RO` toggles) and optional module switches directly to `local.toml` without touching or exposing `.env` secrets. Directory changes hot-reload immediately; module toggle changes apply after restarting the MCP server (and running `.\setup.ps1` if a newly enabled Python extra is not yet installed). Do not publish the UI port through a tunnel.
 
 ## Optional components
 
@@ -553,7 +554,10 @@ This restores **all** processes saved by that user. Check `pm2.cmd status` after
 
 ## Configuration reference
 
-Keep machine-specific values in `.env`. Tracked [settings.toml](settings.toml) contains public defaults. For OCR, LaTeX, jobs and Whisper, process variables take priority over `.env`, then TOML and finally Python fallbacks. The server rereads allowed and read-only roots from `.env`. Restart after other changes.
+Keep secrets and machine-specific ports/paths in `.env`, non-secret workspace roots and module toggles in gitignored `local.toml` (template: [local.toml.example](local.toml.example)), and public defaults in tracked [settings.toml](settings.toml).
+
+- **Workspace & tool toggles:** Process environment variables take priority over `local.toml`, then `.env`, and finally Python defaults. The server hot-reloads allowed and read-only roots from `local.toml` (falling back to `.env`). Restart the server after changing tool toggles.
+- **OCR, LaTeX, Typst, jobs and Whisper:** Process variables take priority over `.env`, then `settings.toml`, and finally Python fallbacks. Restart after changing these settings.
 
 Use `Get-Content settings.toml` to inspect public defaults. Keep credentials, personal paths and callback secrets out of that file.
 

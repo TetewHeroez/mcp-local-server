@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import h11
 
 from scripts import mendeley_auth as auth
-from tools import mendeley_client as client
+from tools.mendeley import client
 
 
 class MendeleyClientTests(unittest.IsolatedAsyncioTestCase):

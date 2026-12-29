@@ -525,7 +525,7 @@ class JobManager:
             data = _read_json(self._result_path(safe_id))
             if data is None:
                 raise FileNotFoundError(f"Result data is missing for job: {safe_id}")
-        if meta.get("type") in {"compile_latex", "compile_typst", "run_node_cmd"}:
+        if meta.get("type") in {"compile_latex", "compile_typst", "run_node_cmd", "run_pytest"}:
             return {
                 "job_id": safe_id,
                 "type": meta.get("type"),

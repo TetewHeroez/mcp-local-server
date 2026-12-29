@@ -3,6 +3,7 @@ from pathlib import Path
 
 from config import (
     MAX_READ_BYTES,
+    SENSITIVE_FILE_EXCEPTIONS,
     SENSITIVE_FILE_PATTERNS,
     get_allowed_dirs,
     is_path_read_only,
@@ -32,9 +33,15 @@ def resolve_safe_path(
     raise PermissionError(f"{error_prefix}Path is outside the allowed directories: {resolved}")
 
 
+def is_sensitive_filename(filename: str) -> bool:
+    lowered = filename.lower()
+    if lowered in SENSITIVE_FILE_EXCEPTIONS:
+        return False
+    return any(fnmatch.fnmatchcase(lowered, pattern) for pattern in SENSITIVE_FILE_PATTERNS)
+
+
 def is_sensitive_path(target: Path) -> bool:
-    filename = target.name.lower()
-    if any(fnmatch.fnmatchcase(filename, pattern) for pattern in SENSITIVE_FILE_PATTERNS):
+    if is_sensitive_filename(target.name):
         return True
     # A custom token filename also needs protection inside a managed directory.
     return target.absolute() == mendeley_token_path()

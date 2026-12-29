@@ -1,0 +1,18 @@
+# Local non-secret configuration template for mcp-local-server.
+# Copy to local.toml (gitignored) or manage directly from the local Web UI (ui.py).
+# Secrets (MCP_PATH, MENDELEY_CLIENT_ID, MENDELEY_CLIENT_SECRET) and host/port settings stay in .env.
+# Precedence: process environment > local.toml > .env > built-in defaults.
+
+[workspace]
+allowed_dirs = [
+    "C:\\Users\\YourName\\Documents\\mcp-sandbox",
+]
+read_only_dirs = []
+
+[tools]
+word = false
+pptx = false
+local_ai = false
+latex = false
+typst = false
+mendeley = true

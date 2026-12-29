@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from importlib.util import find_spec
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from dotenv import load_dotenv
 
+import config
 import install
 from tools import register_tools
 
@@ -30,7 +32,7 @@ BASE = {
     "create_directory", "move_file", "trash_file", "copy_file", "hash_file", "search_replace_batch",
     "search_files", "get_tree", "read_pdf", "inspect_pdf", "render_pdf_page",
     "inspect_image", "optimize_image", "archive_zip", "extract_zip", "fetch_url", "download_file",
-    "run_node_cmd", "git_status", "git_diff", "git_log", "git_restore", "git_commit",
+    "run_node_cmd", "run_pytest", "git_status", "git_diff", "git_log", "git_restore", "git_commit",
     "system_resources", "job_status", "job_result", "job_cancel",
     "fetch_citation",
 }
@@ -47,6 +49,9 @@ MENDELEY = {
 
 class ToolRegistrationTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.temp_dir = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(config, "LOCAL_CONFIG_FILE", self.temp_dir / "local.toml"))
+        self.enterContext(patch.object(config, "ENV_FILE", self.temp_dir / ".env"))
         self.enterContext(patch.dict(os.environ))
         os.environ["ENABLE_WORD_TOOLS"] = "false"
         os.environ.pop("ENABLE_PPTX_TOOLS", None)
@@ -96,7 +101,7 @@ class ToolRegistrationTests(unittest.TestCase):
 
     def test_word_alone_skips_mendeley_import_until_both_credentials_are_set(self) -> None:
         os.environ["ENABLE_WORD_TOOLS"] = "true"
-        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley_client": None}):
+        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley.client": None}):
             for client_id, secret in (("", ""), ("sample", "  "), (" ", "fixture")):
                 with self.subTest(client_id=client_id):
                     os.environ.update(MENDELEY_CLIENT_ID=client_id, MENDELEY_CLIENT_SECRET=secret)
@@ -104,7 +109,7 @@ class ToolRegistrationTests(unittest.TestCase):
 
     @patch.dict(os.environ, MENDELEY_CLIENT_ID="sample", MENDELEY_CLIENT_SECRET="fixture")
     def test_mendeley_follows_word_with_credentials_before_first_login(self) -> None:
-        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley_client": None}):
+        with patch.dict(sys.modules, {"tools.mendeley": None, "tools.mendeley.client": None}):
             self.assertEqual(self.registered(), BASE)
             os.environ["ENABLE_LATEX_TOOLS"] = "true"
             self.assertEqual(self.registered(), BASE | LATEX)

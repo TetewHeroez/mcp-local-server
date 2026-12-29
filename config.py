@@ -2,18 +2,51 @@ import os
 import tomllib
 from pathlib import Path
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values
 
-from scripts.tool_flags import parse_flag
+from scripts.tool_flags import (
+    DEFAULTS,
+    parse_flag,
+    read_local_tool_flags,
+    read_local_workspace,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILE = BASE_DIR / ".env"
+LOCAL_CONFIG_FILE = BASE_DIR / "local.toml"
 SETTINGS_FILE = BASE_DIR / "settings.toml"
-load_dotenv(ENV_FILE)
+_LOCAL_NON_SECRET_ENV_KEYS = frozenset(DEFAULTS) | {"ALLOWED_DIRS", "READ_ONLY_DIRS"}
 
 
-def tool_enabled(name: str) -> bool:
-    return parse_flag(name, os.getenv(name))
+def _load_dotenv_non_local_settings() -> None:
+    # Keep workspace directories and tool toggles out of os.environ when loading .env
+    # so local.toml overrides .env while explicit process env vars still win.
+    for key, value in dotenv_values(ENV_FILE).items():
+        if key in _LOCAL_NON_SECRET_ENV_KEYS or value is None:
+            continue
+        os.environ.setdefault(key, value)
+
+
+_load_dotenv_non_local_settings()
+
+
+def tool_enabled(name: str, *, use_environment: bool = True) -> bool:
+    if use_environment and name in os.environ:
+        return parse_flag(name, os.environ[name])
+    local_flags = read_local_tool_flags(LOCAL_CONFIG_FILE)
+    if name in local_flags:
+        return local_flags[name]
+    env_data = dotenv_values(ENV_FILE)
+    if name in env_data:
+        return parse_flag(name, env_data.get(name))
+    return parse_flag(name, None)
+
+
+def get_tool_flags(*, use_environment: bool = True) -> dict[str, bool]:
+    return {
+        name: tool_enabled(name, use_environment=use_environment)
+        for name in DEFAULTS
+    }
 
 
 def mendeley_credentials() -> tuple[str, str]:
@@ -228,37 +261,47 @@ SENSITIVE_FILE_PATTERNS = (
     "*api_key*.json",
     "*api-key*.json",
 )
+SENSITIVE_FILE_EXCEPTIONS = frozenset({
+    ".env.example",
+})
 
 
 def get_allowed_dirs(
     require_configured: bool = True,
     use_environment: bool = True,
 ) -> list[Path]:
-    env_data = dotenv_values(ENV_FILE)
-    if "ALLOWED_DIRS" in env_data:
-        raw_dirs = env_data.get("ALLOWED_DIRS")
-    elif use_environment:
-        raw_dirs = os.getenv("ALLOWED_DIRS", "")
+    workspace = read_local_workspace(LOCAL_CONFIG_FILE)
+    if "allowed_dirs" in workspace:
+        raw_list = workspace["allowed_dirs"]
     else:
-        raw_dirs = ""
-    dirs = [
-        Path(path.strip()).resolve()
-        for path in (raw_dirs or "").split(";")
-        if path.strip()
-    ]
+        env_data = dotenv_values(ENV_FILE)
+        if "ALLOWED_DIRS" in env_data:
+            raw_dirs = env_data.get("ALLOWED_DIRS")
+        elif use_environment:
+            raw_dirs = os.getenv("ALLOWED_DIRS", "")
+        else:
+            raw_dirs = ""
+        raw_list = [path.strip() for path in (raw_dirs or "").split(";") if path.strip()]
+    dirs = [Path(path).expanduser().resolve() for path in raw_list if path.strip()]
     if not dirs and require_configured:
-        raise ValueError("ALLOWED_DIRS is not configured in .env.")
+        raise ValueError("ALLOWED_DIRS is not configured in local.toml or .env.")
     return dirs
 
 
-def get_read_only_dirs() -> list[Path]:
-    env_data = dotenv_values(ENV_FILE)
-    raw_dirs = env_data.get("READ_ONLY_DIRS") or ""
-    return [
-        Path(path.strip()).expanduser().resolve()
-        for path in raw_dirs.split(";")
-        if path.strip()
-    ]
+def get_read_only_dirs(use_environment: bool = False) -> list[Path]:
+    workspace = read_local_workspace(LOCAL_CONFIG_FILE)
+    if "read_only_dirs" in workspace:
+        raw_list = workspace["read_only_dirs"]
+    else:
+        env_data = dotenv_values(ENV_FILE)
+        if "READ_ONLY_DIRS" in env_data:
+            raw_dirs = env_data.get("READ_ONLY_DIRS") or ""
+        elif use_environment:
+            raw_dirs = os.getenv("READ_ONLY_DIRS", "")
+        else:
+            raw_dirs = ""
+        raw_list = [path.strip() for path in raw_dirs.split(";") if path.strip()]
+    return [Path(path).expanduser().resolve() for path in raw_list if path.strip()]
 
 
 def is_path_read_only(path: Path) -> bool:

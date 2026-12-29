@@ -20,11 +20,10 @@ from config import (
     LATEX_DISTRO,
     LATEX_MAX_RUNS,
     LATEX_TIMEOUT_SECONDS,
-    SENSITIVE_FILE_PATTERNS,
     get_allowed_dirs,
     is_path_read_only,
 )
-from security import ensure_not_sensitive, resolve_safe_path
+from security import ensure_not_sensitive, is_sensitive_filename, resolve_safe_path
 from tools.latex.references import check_bib_refs
 from tools.system.jobs import JobContext, get_job_manager, track_worker
 
@@ -187,10 +186,7 @@ def _ensure_no_sensitive_descendants(directory: Path) -> None:
                 raise PermissionError(
                     f"Compilation directory contains a symbolic link: {filename}"
                 )
-            if any(
-                fnmatch.fnmatchcase(filename.lower(), pattern)
-                for pattern in SENSITIVE_FILE_PATTERNS
-            ):
+            if is_sensitive_filename(filename):
                 raise PermissionError(
                     f"Compilation directory contains a sensitive file: {filename}"
                 )

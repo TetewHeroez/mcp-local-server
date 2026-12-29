@@ -8,8 +8,8 @@ from typing import Any
 from fastmcp import FastMCP
 
 from tools.citations import _identifier, fetch_citation
-from tools.mendeley_audit import _normalize_doi, _normalize_title, audit_docx, read_markers
-from tools.mendeley_client import MendeleyClient, MendeleyError
+from tools.mendeley.audit import _normalize_doi, _normalize_title, audit_docx, read_markers
+from tools.mendeley.client import MendeleyClient, MendeleyError
 
 # Recheck the current library inside the lock on confirmation, never from a stale preview.
 _CREATE_LOCK = asyncio.Lock()

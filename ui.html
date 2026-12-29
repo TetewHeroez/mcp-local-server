@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MCP Local Editor</title>
+    <title>MCP Local Server — Control Panel</title>
     <style>
       * {
         box-sizing: border-box;
@@ -23,8 +23,8 @@
         overflow: hidden;
       }
       aside {
-        width: 320px;
-        min-width: 260px;
+        width: 340px;
+        min-width: 280px;
         background: #161b22;
         border-right: 1px solid #262c36;
         display: flex;
@@ -46,6 +46,7 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         margin-bottom: 10px;
       }
       h2 {
@@ -91,6 +92,11 @@
       button.primary:hover {
         background: #2ea043;
       }
+      button.active-tab {
+        background: #1f6feb33;
+        border-color: #388bfd;
+        color: #79c0ff;
+      }
       button:disabled {
         opacity: 0.45;
         cursor: not-allowed;
@@ -128,12 +134,31 @@
         white-space: nowrap;
         flex: 1;
       }
+      .mode-btn {
+        padding: 2px 6px;
+        font-size: 10px;
+        font-weight: 600;
+        border-radius: 4px;
+        letter-spacing: 0.04em;
+        flex-shrink: 0;
+      }
+      .mode-btn.rw {
+        color: #3fb950;
+        border-color: #238636;
+        background: #23863622;
+      }
+      .mode-btn.ro {
+        color: #d29922;
+        border-color: #9e6a03;
+        background: #9e6a0322;
+      }
       .remove-btn {
         padding: 2px 6px;
         font-size: 11px;
         color: #f85149;
         background: transparent;
         border: none;
+        flex-shrink: 0;
       }
       .remove-btn:hover {
         background: #f8514922;
@@ -149,6 +174,7 @@
         display: flex;
         flex-direction: column;
         height: 100vh;
+        min-width: 0;
       }
       header {
         padding: 12px 16px;
@@ -158,6 +184,12 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+      }
+      .header-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
       }
       .file-title {
         font-size: 13px;
@@ -170,6 +202,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
+        flex-shrink: 0;
       }
       .status {
         font-size: 12px;
@@ -180,6 +213,9 @@
       }
       .status.ok {
         color: #3fb950;
+      }
+      .status.warn {
+        color: #d29922;
       }
       textarea {
         flex: 1;
@@ -194,13 +230,191 @@
         resize: none;
         outline: none;
       }
-      .empty {
+      .modules-panel {
         flex: 1;
+        overflow-y: auto;
+        padding: 20px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .panel-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      .panel-title {
+        font-size: 18px;
+        font-weight: 600;
+        color: #f0f6fc;
+        margin-bottom: 4px;
+      }
+      .panel-subtitle {
+        font-size: 13px;
+        color: #8b949e;
+        line-height: 1.45;
+      }
+      .banner {
+        padding: 10px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        line-height: 1.45;
+        border: 1px solid #9e6a03;
+        background: #bb800926;
+        color: #e3b341;
+        display: none;
+      }
+      .banner.visible {
+        display: block;
+      }
+      .banner code {
+        background: #0d1117;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+        color: #f0f6fc;
+      }
+      .module-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 12px;
+      }
+      .module-card {
+        background: #161b22;
+        border: 1px solid #262c36;
+        border-radius: 8px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .module-card.enabled {
+        border-color: #30363d;
+      }
+      .module-top {
         display: flex;
         align-items: center;
-        justify-content: center;
-        color: #6e7681;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .module-name {
         font-size: 14px;
+        font-weight: 600;
+        color: #f0f6fc;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 500;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: #21262d;
+        color: #8b949e;
+        border: 1px solid #30363d;
+      }
+      .module-desc {
+        font-size: 12px;
+        color: #8b949e;
+        line-height: 1.45;
+      }
+      .module-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: auto;
+        padding-top: 6px;
+        border-top: 1px solid #21262d;
+        font-size: 11px;
+      }
+      .readiness {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: #8b949e;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+      .dot.ok {
+        background: #3fb950;
+      }
+      .dot.warn {
+        background: #d29922;
+      }
+      .env-badge {
+        color: #79c0ff;
+        font-size: 10px;
+        border: 1px solid #1f6feb;
+        background: #1f6feb22;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      /* Toggle switch */
+      .switch {
+        position: relative;
+        display: inline-block;
+        width: 38px;
+        height: 22px;
+        flex-shrink: 0;
+      }
+      .switch input {
+        opacity: 0;
+        width: 0;
+        height: 0;
+      }
+      .slider {
+        position: absolute;
+        inset: 0;
+        cursor: pointer;
+        background-color: #30363d;
+        border-radius: 22px;
+        transition: background-color 0.15s ease;
+      }
+      .slider::before {
+        content: "";
+        position: absolute;
+        height: 16px;
+        width: 16px;
+        left: 3px;
+        bottom: 3px;
+        background-color: #e6edf3;
+        border-radius: 50%;
+        transition: transform 0.15s ease;
+      }
+      .switch input:checked + .slider {
+        background-color: #238636;
+      }
+      .switch input:checked + .slider::before {
+        transform: translateX(16px);
+      }
+      .switch input:disabled + .slider {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .hint-box {
+        font-size: 12px;
+        color: #8b949e;
+        background: #161b22;
+        border: 1px solid #262c36;
+        border-radius: 8px;
+        padding: 12px 14px;
+        line-height: 1.5;
+      }
+      .hint-box code {
+        background: #0d1117;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        color: #c9d1d9;
       }
     </style>
   </head>
@@ -209,6 +423,7 @@
       <div class="section">
         <div class="label-row">
           <h2>Allowed Directories</h2>
+          <span class="pill" id="configSourcePill">local.toml</span>
         </div>
         <div class="input-row">
           <input
@@ -218,7 +433,7 @@
           />
           <button id="addDirBtn">Add</button>
         </div>
-        <ul id="allowedList" class="list" style="max-height: 160px"></ul>
+        <ul id="allowedList" class="list" style="max-height: 180px"></ul>
       </div>
       <div class="section grow">
         <div class="label-row">
@@ -232,15 +447,43 @@
 
     <main>
       <header>
-        <div id="fileTitle" class="file-title">No file open</div>
+        <div class="header-left">
+          <button id="modulesTabBtn" class="active-tab">Tool Modules</button>
+          <button id="editorTabBtn" disabled>File Editor</button>
+          <div id="fileTitle" class="file-title">Server Configuration</div>
+        </div>
         <div class="actions">
           <span id="statusText" class="status"></span>
-          <button id="saveBtn" class="primary" disabled>Save (Ctrl+S)</button>
+          <button id="saveBtn" class="primary" disabled style="display: none">
+            Save (Ctrl+S)
+          </button>
         </div>
       </header>
-      <div id="emptyState" class="empty">
-        Select a file on the left to start editing
-      </div>
+
+      <section id="modulesPanel" class="modules-panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Optional Tool Modules</div>
+            <div class="panel-subtitle">
+              Toggle optional MCP tool groups stored in <code>local.toml</code>.
+              Secrets (<code>MCP_PATH</code>, Mendeley credentials) remain isolated in <code>.env</code>.
+            </div>
+          </div>
+          <button id="refreshModulesBtn">Refresh Status</button>
+        </div>
+
+        <div id="restartBanner" class="banner"></div>
+        <div id="moduleGrid" class="module-grid"></div>
+
+        <div class="hint-box">
+          <strong>Applying changes:</strong>
+          Directory changes (<code>RW</code> / <code>RO</code>) hot-reload automatically.
+          Tool module toggles are saved to <code>local.toml</code> and take effect after restarting the MCP server
+          (<code>pm2 restart mcp-server</code> — no need to restart <code>mcp-tunnel</code>). If you enable Word, PowerPoint, or Local AI for the first time,
+          run <code>.\setup.ps1</code> before restarting so <code>uv</code> installs the matching Python extra.
+        </div>
+      </section>
+
       <textarea id="editor" spellcheck="false" style="display: none"></textarea>
     </main>
 
@@ -248,6 +491,7 @@
       let currentDir = "";
       let activeFile = "";
       let isDirty = false;
+      let activeView = "modules";
 
       const allowedList = document.getElementById("allowedList");
       const fileList = document.getElementById("fileList");
@@ -259,11 +503,30 @@
       const statusText = document.getElementById("statusText");
       const saveBtn = document.getElementById("saveBtn");
       const editor = document.getElementById("editor");
-      const emptyState = document.getElementById("emptyState");
+      const modulesPanel = document.getElementById("modulesPanel");
+      const moduleGrid = document.getElementById("moduleGrid");
+      const restartBanner = document.getElementById("restartBanner");
+      const modulesTabBtn = document.getElementById("modulesTabBtn");
+      const editorTabBtn = document.getElementById("editorTabBtn");
+      const refreshModulesBtn = document.getElementById("refreshModulesBtn");
+      const configSourcePill = document.getElementById("configSourcePill");
 
       function setStatus(msg, type = "") {
         statusText.textContent = msg;
         statusText.className = "status " + type;
+      }
+
+      function setView(view) {
+        activeView = view;
+        const showingModules = view === "modules";
+        modulesPanel.style.display = showingModules ? "flex" : "none";
+        editor.style.display = showingModules ? "none" : "block";
+        saveBtn.style.display = showingModules ? "none" : "inline-block";
+        modulesTabBtn.className = showingModules ? "active-tab" : "";
+        editorTabBtn.className = showingModules ? "" : "active-tab";
+        fileTitle.textContent = showingModules
+          ? "Server Configuration (local.toml)"
+          : activeFile || "No file open";
       }
 
       function markDirty(dirty) {
@@ -281,11 +544,125 @@
         return data;
       }
 
+      function showRestartBanner(syncRequired) {
+        if (syncRequired) {
+          restartBanner.innerHTML =
+            "<strong>Saved to <code>local.toml</code>.</strong> One or more newly enabled Python modules are not installed yet — run <code>.\\setup.ps1</code>, then restart the MCP server.";
+        } else {
+          restartBanner.innerHTML =
+            "<strong>Saved to <code>local.toml</code>.</strong> Restart the MCP server (e.g. <code>pm2 restart mcp-server</code>) and refresh your MCP client tools to apply.";
+        }
+        restartBanner.classList.add("visible");
+      }
+
+      function renderModules(data) {
+        configSourcePill.textContent = data.config_exists ? "local.toml" : ".env fallback";
+        moduleGrid.innerHTML = "";
+        data.modules.forEach((mod) => {
+          const card = document.createElement("div");
+          card.className = "module-card" + (mod.enabled ? " enabled" : "");
+
+          const top = document.createElement("div");
+          top.className = "module-top";
+
+          const nameWrap = document.createElement("div");
+          nameWrap.className = "module-name";
+          nameWrap.textContent = mod.label;
+
+          const countPill = document.createElement("span");
+          countPill.className = "pill";
+          countPill.textContent = mod.tool_count + " tools";
+          nameWrap.appendChild(countPill);
+
+          const switchLabel = document.createElement("label");
+          switchLabel.className = "switch";
+          switchLabel.title = mod.flag;
+
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = mod.enabled;
+          checkbox.addEventListener("change", async () => {
+            checkbox.disabled = true;
+            try {
+              const updated = await api("/api/tool-flags", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ flags: { [mod.flag]: checkbox.checked } }),
+              });
+              renderModules(updated);
+              showRestartBanner(updated.sync_required);
+              setStatus(
+                mod.label + (checkbox.checked ? " enabled" : " disabled") + " in local.toml",
+                "ok",
+              );
+            } catch (err) {
+              checkbox.checked = !checkbox.checked;
+              setStatus(err.message, "error");
+            } finally {
+              checkbox.disabled = false;
+            }
+          });
+
+          const slider = document.createElement("span");
+          slider.className = "slider";
+          switchLabel.appendChild(checkbox);
+          switchLabel.appendChild(slider);
+
+          top.appendChild(nameWrap);
+          top.appendChild(switchLabel);
+
+          const desc = document.createElement("div");
+          desc.className = "module-desc";
+          desc.textContent = mod.description;
+
+          const foot = document.createElement("div");
+          foot.className = "module-foot";
+
+          const readiness = document.createElement("div");
+          readiness.className = "readiness";
+
+          const dot = document.createElement("span");
+          dot.className = "dot " + (mod.ready ? "ok" : "warn");
+          const note = document.createElement("span");
+          note.textContent = mod.status_note;
+          readiness.appendChild(dot);
+          readiness.appendChild(note);
+          foot.appendChild(readiness);
+
+          if (mod.env_override) {
+            const badge = document.createElement("span");
+            badge.className = "env-badge";
+            badge.textContent = "ENV OVERRIDE";
+            badge.title = "Process environment variable currently overrides local.toml";
+            foot.appendChild(badge);
+          }
+
+          card.appendChild(top);
+          card.appendChild(desc);
+          card.appendChild(foot);
+          moduleGrid.appendChild(card);
+        });
+      }
+
+      async function loadToolFlags() {
+        try {
+          const data = await api("/api/tool-flags");
+          renderModules(data);
+        } catch (err) {
+          setStatus(err.message, "error");
+        }
+      }
+
       async function loadAllowedDirs() {
         try {
           const data = await api("/api/allowed-dirs");
+          configSourcePill.textContent = data.config_exists ? "local.toml" : ".env fallback";
+          const roSet = new Set(
+            (data.read_only_dirs || []).map((p) => p.toLowerCase()),
+          );
           allowedList.innerHTML = "";
           data.dirs.forEach((dirPath) => {
+            const isRo = roSet.has(dirPath.toLowerCase());
             const li = document.createElement("li");
             li.className =
               "dir-item" + (currentDir === dirPath ? " active" : "");
@@ -295,6 +672,30 @@
             span.textContent = dirPath;
             span.title = dirPath;
             span.addEventListener("click", () => openDir(dirPath));
+
+            const modeBtn = document.createElement("button");
+            modeBtn.className = "mode-btn " + (isRo ? "ro" : "rw");
+            modeBtn.textContent = isRo ? "RO" : "RW";
+            modeBtn.title = isRo
+              ? "Read-only — click to make writable"
+              : "Read-write — click to make read-only";
+            modeBtn.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              try {
+                await api("/api/allowed-dirs", {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ path: dirPath, read_only: !isRo }),
+                });
+                setStatus(
+                  (isRo ? "Switched to RW" : "Switched to RO") + " in local.toml",
+                  "ok",
+                );
+                await loadAllowedDirs();
+              } catch (err) {
+                setStatus(err.message, "error");
+              }
+            });
 
             const rm = document.createElement("button");
             rm.className = "remove-btn";
@@ -308,7 +709,7 @@
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({ path: dirPath }),
                 });
-                setStatus("Directory removed from .env", "ok");
+                setStatus("Directory removed from local.toml", "ok");
                 await loadAllowedDirs();
               } catch (err) {
                 setStatus(err.message, "error");
@@ -316,6 +717,7 @@
             });
 
             li.appendChild(span);
+            li.appendChild(modeBtn);
             li.appendChild(rm);
             allowedList.appendChild(li);
           });
@@ -385,10 +787,9 @@
             "/api/file?path=" + encodeURIComponent(filePath),
           );
           activeFile = data.path;
-          fileTitle.textContent = activeFile;
           editor.value = data.content;
-          emptyState.style.display = "none";
-          editor.style.display = "block";
+          editorTabBtn.disabled = false;
+          setView("editor");
           markDirty(false);
           setStatus("File loaded", "ok");
           Array.from(fileList.children).forEach((li) => {
@@ -418,6 +819,15 @@
         }
       }
 
+      modulesTabBtn.addEventListener("click", () => setView("modules"));
+      editorTabBtn.addEventListener("click", () => {
+        if (activeFile) setView("editor");
+      });
+      refreshModulesBtn.addEventListener("click", async () => {
+        await loadToolFlags();
+        setStatus("Module status refreshed", "ok");
+      });
+
       addDirBtn.addEventListener("click", async () => {
         const val = newDirInput.value.trim();
         if (!val) return;
@@ -428,7 +838,7 @@
             body: JSON.stringify({ path: val }),
           });
           newDirInput.value = "";
-          setStatus("Directory added to .env", "ok");
+          setStatus("Directory added to local.toml", "ok");
           await loadAllowedDirs();
         } catch (err) {
           setStatus(err.message, "error");
@@ -474,10 +884,12 @@
       window.addEventListener("keydown", (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
           e.preventDefault();
-          if (activeFile) saveFile();
+          if (activeView === "editor" && activeFile) saveFile();
         }
       });
 
+      setView("modules");
+      loadToolFlags();
       loadAllowedDirs();
     </script>
   </body>

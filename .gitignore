@@ -1,4 +1,5 @@
 .env
+local.toml
 .mendeley_tokens.json
 *mendeley*token*
 .venv/

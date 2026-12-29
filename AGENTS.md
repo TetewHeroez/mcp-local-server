@@ -3,13 +3,14 @@
 Compact architecture and workflow guide for coding agents working in this repo.
 
 ## 1. Repository Map
-- `server.py` / `config.py` / `security.py` — FastMCP entrypoint, `.env` + `settings.toml` config, path/sensitivity guards.
-- `scripts/tool_flags.py` — Single source of truth for `ENABLE_*` defaults and boolean flag parsing.
-- `scripts/sync_env.py` & `setup.ps1` — Reads `.env` flags and runs `uv sync` with matching `--extra` groups (plus optional `uv cache prune` after `uv run` exits in `setup.ps1`).
-- `install.py` — Legacy `pip` installer sharing the same `.env` flags.
+- `server.py` / `config.py` / `security.py` — FastMCP entrypoint, `.env` (secrets/ports) + `local.toml` (non-secret workspace & tool toggles) + `settings.toml` (tracked defaults), and path/sensitivity guards (`SENSITIVE_FILE_EXCEPTIONS` exempts `.env.example` only).
+- `scripts/tool_flags.py` — Single source of truth for `ENABLE_*` defaults, boolean flag parsing, and atomic `local.toml` reading/writing.
+- `scripts/sync_env.py` & `setup.ps1` — Reads flags (`env > local.toml > .env > defaults`) and runs `uv sync` with matching `--extra` groups (plus optional `uv cache prune` after `uv run` exits in `setup.ps1`).
+- `ui.py` & `ui.html` — Local loopback Web UI for toggling optional tool modules, managing `RW`/`RO` workspace directories in `local.toml`, and editing allowed text files.
+- `install.py` — Legacy `pip` installer sharing the same `local.toml`/`.env` flags.
 - `tools/__init__.py` — Conditional lazy registration of optional tool modules.
 - `tools/shared/safe_io.py` — `checked_path`, `check_output`, `atomic_output`, Windows reserved-name and symlink checks.
-- `tools/` packages: `filesystem/`, `git/`, `latex/`, `media/`, `pdf/`, `pptx/`, `shared/`, `system/`, `typst/`, `web/`, `word/`, plus `citations.py` and `mendeley*.py`.
+- `tools/` packages: `filesystem/`, `git/`, `latex/`, `media/`, `mendeley/`, `pdf/`, `pptx/`, `shared/`, `system/`, `typst/`, `web/`, `word/`, plus `citations.py` (Base `fetch_citation`).
 - `tests/` — `unittest` / `pytest` suites (one file per domain).
 
 ## 2. Security Invariants (Never Weaken)
@@ -20,12 +21,13 @@ Compact architecture and workflow guide for coding agents working in this repo.
 - All file-writing tools must use `atomic_output(target, overwrite)` (temp file + atomic replace/rename).
 
 ## 3. Adding or Modifying an Optional Module
-Keep `.env` as the single source of truth across all 5 wiring points:
-1. `scripts/tool_flags.py`: add `ENABLE_<NAME>_TOOLS` to `DEFAULTS`.
-2. `pyproject.toml` (+ `requirements-<name>.txt` if needed): add `[project.optional-dependencies]` group; keep core `dependencies` minimal.
-3. `scripts/sync_env.py` & `install.py`: map the flag to `--extra <name>` / requirements file.
-4. `tools/__init__.py`: lazy-import inside the flag check; catch `ModuleNotFoundError` for the optional backend, log a warning pointing to `.\setup.ps1`, and keep server startup working without that extra installed.
-5. Tests: update `tests/test_sync_env.py` and `tests/test_tool_registration.py`.
+Keep `scripts/tool_flags.py` (backed by `local.toml` with `.env` fallback) as the single source of truth across all 6 wiring points:
+1. `scripts/tool_flags.py`: add `ENABLE_<NAME>_TOOLS` to `DEFAULTS` and `FLAG_TO_TOML_KEY`.
+2. `ui.py`: add module metadata and readiness check in `_MODULE_METADATA` / `_module_readiness`.
+3. `pyproject.toml` (+ `requirements-<name>.txt` if needed): add `[project.optional-dependencies]` group; keep core `dependencies` minimal.
+4. `scripts/sync_env.py` & `install.py`: map the flag to `--extra <name>` / requirements file.
+5. `tools/__init__.py`: lazy-import inside the flag check; catch `ModuleNotFoundError` for the optional backend, log a warning pointing to `.\setup.ps1`, and keep server startup working without that extra installed.
+6. Tests: update `tests/test_sync_env.py`, `tests/test_tool_registration.py`, and `tests/test_local_config_and_ui.py`.
 
 ## 4. Tool Design Conventions
 - Read-only inspection/read tools take `writable=False` (safe inside `READ_ONLY_DIRS`).
