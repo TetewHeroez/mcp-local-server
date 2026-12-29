@@ -585,8 +585,8 @@ This restores **all** processes saved by that user. Check `pm2.cmd status` after
 
 Configuration is split across three files:
 
-- **`.env` (gitignored, template: [.env.example](.env.example)):** Secrets, host/port bindings, and machine-specific executable overrides (`TYPST_BIN`). `.env.example` intentionally omits comments to stay minimal; every key is documented below.
-- **`local.toml` (gitignored, template: [local.toml.example](local.toml.example)):** Non-secret workspace roots (`[workspace]`) and optional module toggles (`[tools]`). Manage directly or via `ui.py`.
+- **`.env` (gitignored, template: [.env.example](.env.example)):** Secrets, host/port bindings, and machine-specific executable overrides (`TYPST_BIN`).
+- **`local.toml` (gitignored, template: [local.toml.example](local.toml.example)):** Non-secret workspace roots (`[workspace]`) and optional module toggles (`[tools]`). Manage directly or via `ui.py`. Both `.env.example` and `local.toml.example` intentionally omit comments to stay minimal; every key is documented below.
 - **[settings.toml](settings.toml) (tracked):** Public runtime defaults shared across machines. Keep credentials, personal paths, and callback secrets out of this file.
 
 Precedence rules:
