@@ -48,36 +48,65 @@ The first-run example creates a writable `sandbox\work` folder and a read-only `
 & {
     $ErrorActionPreference = 'Stop'
     if (Test-Path .env) { throw 'Existing .env found. Keep it and continue to Installation profiles.' }
+    if (Test-Path local.toml) { throw 'Existing local.toml found. Keep it and continue to Installation profiles.' }
     $workspaceDir = New-Item -ItemType Directory -Force -Path .\sandbox\work
     $sourceDir = New-Item -ItemType Directory -Force -Path .\sandbox\sources
-    $localSettings = @{
-        ALLOWED_DIRS      = "$($workspaceDir.FullName);$($sourceDir.FullName)"
-        READ_ONLY_DIRS    = $sourceDir.FullName
+
+    $envSettings = @{
         MCP_HOST          = '127.0.0.1'
         MCP_PORT          = '8000'
         MCP_PATH          = '/' + [guid]::NewGuid().ToString('N')
         MCP_ALLOWED_HOSTS = '127.0.0.1:8000,localhost:8000'
     }
-    $lines = foreach ($line in Get-Content .env.example -Encoding UTF8) {
+    $envLines = foreach ($line in Get-Content .env.example -Encoding UTF8) {
         $key = ($line -split '=', 2)[0]
-        if ($localSettings.ContainsKey($key)) { "$key=$($localSettings[$key])" } else { $line }
+        if ($envSettings.ContainsKey($key)) { "$key=$($envSettings[$key])" } else { $line }
     }
     $envFile = Join-Path $PWD.Path '.env'
     $stream = [IO.File]::Open($envFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
     try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine) + [Environment]::NewLine)
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($envLines -join [Environment]::NewLine) + [Environment]::NewLine)
         $stream.Write($bytes, 0, $bytes.Length)
     } finally {
         $stream.Dispose()
     }
+
+    $workToml = $workspaceDir.FullName.Replace('\', '\\')
+    $sourceToml = $sourceDir.FullName.Replace('\', '\\')
+    $localToml = @(
+        '[workspace]'
+        'allowed_dirs = ['
+        "    `"$workToml`","
+        "    `"$sourceToml`","
+        ']'
+        'read_only_dirs = ['
+        "    `"$sourceToml`","
+        ']'
+        ''
+        '[tools]'
+        'word = false'
+        'pptx = false'
+        'local_ai = false'
+        'latex = false'
+        'typst = false'
+        'mendeley = true'
+    )
+    $localFile = Join-Path $PWD.Path 'local.toml'
+    $localStream = [IO.File]::Open($localFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        $localBytes = [Text.Encoding]::UTF8.GetBytes(($localToml -join [Environment]::NewLine) + [Environment]::NewLine)
+        $localStream.Write($localBytes, 0, $localBytes.Length)
+    } finally {
+        $localStream.Dispose()
+    }
 }
 ```
 
-The random path is generated locally. Keep it private. In `.env`, use semicolons between absolute directory paths. A read-only directory must also be within an allowed root to be visible. A parent marked read-only protects its entire subtree.
+The random path is generated locally and saved in `.env`. Keep it private. Workspace roots are written to `local.toml` as arrays of absolute directory paths (escape backslashes as `\\` in TOML strings, or manage folders through the [local web UI](#optional-local-ui)). A read-only directory must also be within an allowed root to be visible. A parent marked read-only protects its entire subtree.
 
 ## Installation profiles
 
-**1. Configure `.env` and `local.toml`.** The [workspace example](#create-a-local-workspace) creates `.env` with local paths and secrets. Non-secret workspace directories (`allowed_dirs`, `read_only_dirs`) and optional module toggles can live in gitignored `local.toml` (copied from `local.toml.example` or managed through the [local web UI](#optional-local-ui)), while `.env` keeps secrets and ports. Existing `ENABLE_*` / `ALLOWED_DIRS` / `READ_ONLY_DIRS` entries in `.env` remain supported as a fallback:
+**1. Configure `.env` and `local.toml`.** The [workspace example](#create-a-local-workspace) creates `.env` (secrets, host/port bindings, and optional binary paths) and `local.toml` (non-secret workspace directories and module toggles). If you skipped that step, copy both templates before editing `local.toml` (or manage folders and module switches via the [local web UI](#optional-local-ui)). Existing `ENABLE_*`, `ALLOWED_DIRS`, and `READ_ONLY_DIRS` entries in `.env` remain supported as a legacy fallback:
 
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
@@ -85,9 +114,9 @@ if (!(Test-Path local.toml)) { Copy-Item local.toml.example local.toml }
 notepad local.toml
 ```
 
-| `local.toml` (`[tools]`) / `.env` flag | Missing or blank | Effect |
+| `local.toml` (`[tools]`) / legacy `.env` flag | Missing or blank | Effect |
 | --- | --- | --- |
-| `word` / `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. Both templates explicitly set `false` for a lightweight Base install. |
+| `word` / `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. `local.toml.example` explicitly sets `false` for a lightweight Base install. |
 | `pptx` / `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
 | `local_ai` / `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
 | `latex` / `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
@@ -184,7 +213,7 @@ Follow only the sections you need. Stop the local server before changing its env
 
 ### Mendeley authorization
 
-Word can read and edit DOCX locally with empty Mendeley credentials. To use your cloud library, enable Word and `ENABLE_MENDELEY_TOOLS=true`, then run `.\setup.ps1`.
+Word can read and edit DOCX locally with empty Mendeley credentials. To use your cloud library, enable `word = true` and `mendeley = true` in `local.toml` (or via `ui.py`), then run `.\setup.ps1`.
 
 **Browser — app registration.** Open [Mendeley My Apps](https://dev.mendeley.com/myapps.html). Register a personal application with the Authorization Code flow. Copy the exact `MENDELEY_REDIRECT_URI` from `.env.example` into the app's redirect field, including the port and path. The callback must stay local. Keep the client ID and secret private.
 
@@ -238,17 +267,17 @@ For a first check, put a trusted `main.tex` in the writable workspace and call `
 
 ### Typst CLI
 
-With `ENABLE_TYPST_TOOLS=true`, the server uses the local `typst` executable without additional Python packages. Install Typst on Windows via winget:
+With `typst = true` in `local.toml` (or legacy `ENABLE_TYPST_TOOLS=true`), the server uses the local `typst` executable without additional Python packages. Install Typst on Windows via winget:
 
 ```powershell
 winget install --id Typst.Typst --exact
 ```
 
-Reopen PowerShell and verify with `typst --version`. If `typst` is not on `PATH`, set `TYPST_BIN` in `.env` to the full executable path. See [Typst compilation and sandboxing](README.md#compile-typst-documents).
+Reopen PowerShell and verify with `typst --version`. If `typst` is not on `PATH`, set `TYPST_BIN` in `.env` to the full executable path or its containing folder. See [Typst compilation and sandboxing](README.md#compile-typst-documents).
 
 ### OCR and GPU
 
-Digital text and PNG rendering work with `ENABLE_LOCAL_AI_TOOLS=false`. To enable local OCR and transcription, set `ENABLE_LOCAL_AI_TOOLS=true`, run `.\setup.ps1` and restart the server. The AI extra includes YomiToku, which pulls in PyTorch. Models load on first use. Check GPU availability after setup:
+Digital text and PNG rendering work with `local_ai = false`. To enable local OCR and transcription, set `local_ai = true` in `local.toml` (or toggle it in `ui.py`), run `.\setup.ps1`, and restart the server. Use `.\setup.ps1 -PruneCache` after disabling to clean unused uv cache entries. The AI extra includes YomiToku, which pulls in PyTorch. Models load on first use. Check GPU availability after setup:
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import torch; print(torch.__version__, 'CUDA available:', torch.cuda.is_available())"
@@ -554,24 +583,36 @@ This restores **all** processes saved by that user. Check `pm2.cmd status` after
 
 ## Configuration reference
 
-Keep secrets and machine-specific ports/paths in `.env`, non-secret workspace roots and module toggles in gitignored `local.toml` (template: [local.toml.example](local.toml.example)), and public defaults in tracked [settings.toml](settings.toml).
+Configuration is split across three files:
 
-- **Workspace & tool toggles:** Process environment variables take priority over `local.toml`, then `.env`, and finally Python defaults. The server hot-reloads allowed and read-only roots from `local.toml` (falling back to `.env`). Restart the server after changing tool toggles.
-- **OCR, LaTeX, Typst, jobs and Whisper:** Process variables take priority over `.env`, then `settings.toml`, and finally Python fallbacks. Restart after changing these settings.
+- **`.env` (gitignored, template: [.env.example](.env.example)):** Secrets, host/port bindings, and machine-specific executable overrides (`TYPST_BIN`). `.env.example` intentionally omits comments to stay minimal; every key is documented below.
+- **`local.toml` (gitignored, template: [local.toml.example](local.toml.example)):** Non-secret workspace roots (`[workspace]`) and optional module toggles (`[tools]`). Manage directly or via `ui.py`.
+- **[settings.toml](settings.toml) (tracked):** Public runtime defaults shared across machines. Keep credentials, personal paths, and callback secrets out of this file.
 
-Use `Get-Content settings.toml` to inspect public defaults. Keep credentials, personal paths and callback secrets out of that file.
+Precedence rules:
 
-### Local directories and ports
+- **Workspace & tool toggles:** Process environment variables > `local.toml` > legacy `.env` fallback > Python defaults. The server hot-reloads allowed and read-only roots from `local.toml` (falling back to `.env`). Restart the server after changing tool toggles.
+- **OCR, LaTeX, Typst, jobs, and Whisper:** Process environment variables > `.env` > `settings.toml` > Python defaults. Restart after changing these settings.
 
-- `ALLOWED_DIRS`: one or more existing directories the server may manage, separated by `;`.
-- `READ_ONLY_DIRS`: optional directories that MCP tools may read but never modify, separated by `;`. All descendants inherit read-only access. Leave empty to keep all allowed directories writable.
-- `MCP_PATH`: replace the placeholder with a random, hard-to-guess path.
-- `MCP_ALLOWED_HOSTS`: set the local hosts used by your MCP client. Add the public hostname only when using the tunnel.
-- `SERVER_NAME`: service name shown to clients.
-- `MCP_HOST` / `MCP_PORT`: server address and port. A port change also affects allowed hosts, the client URL and tunnel origin.
-- `UI_HOST` / `UI_PORT`: local management service. Keep it on loopback.
-- `ENABLE_WORD_TOOLS` / `ENABLE_PPTX_TOOLS` / `ENABLE_LATEX_TOOLS` / `ENABLE_TYPST_TOOLS` / `ENABLE_LOCAL_AI_TOOLS` / `ENABLE_MENDELEY_TOOLS`: see [installation profiles](#installation-profiles).
-- `MENDELEY_*`: see [Mendeley authorization](#mendeley-authorization).
+Use `Get-Content settings.toml` to inspect public defaults.
+
+### `.env` variables (secrets, ports, and binary paths)
+
+- `SERVER_NAME`: service name shown to MCP clients (defaults to `mcp-local-server`).
+- `MCP_HOST` / `MCP_PORT`: MCP server bind address and port (defaults to `127.0.0.1` and `8000`). Changing the port also affects `MCP_ALLOWED_HOSTS`, the client URL, and the tunnel origin.
+- `MCP_PATH`: secret endpoint path; replace the template placeholder with a random, hard-to-guess string.
+- `MCP_ALLOWED_HOSTS`: comma-separated `Host` header allowlist (e.g. `127.0.0.1:8000,localhost:8000`). Add a public hostname only when exposing the server through a tunnel.
+- `UI_HOST` / `UI_PORT`: local management web UI (`ui.py`) bind address and port (defaults to `127.0.0.1` and `8001`). Keep on loopback only.
+- `MENDELEY_CLIENT_ID` / `MENDELEY_CLIENT_SECRET`: OAuth credentials for your Mendeley app; leave empty if unused. After filling both, run `.\.venv\Scripts\python.exe scripts/mendeley_auth.py` once (see [Mendeley authorization](#mendeley-authorization)).
+- `MENDELEY_REDIRECT_URI`: local OAuth callback URL (`http://127.0.0.1:8585/callback`); must match the redirect URI registered in Mendeley My Apps.
+- `MENDELEY_TOKEN_PATH`: path to the OAuth token file (defaults to `.mendeley_tokens.json`, gitignored and blocked by file tools).
+- `TYPST_BIN`: optional explicit path to the `typst` executable or the directory containing it if not found on `PATH`; leave empty to auto-detect via `PATH`.
+
+### `local.toml` settings (workspace roots and module toggles)
+
+- `[workspace].allowed_dirs` *(legacy `.env`: `ALLOWED_DIRS`, `;`-separated)*: one or more existing absolute directory paths the server may access.
+- `[workspace].read_only_dirs` *(legacy `.env`: `READ_ONLY_DIRS`, `;`-separated)*: optional subset of allowed directories that MCP tools may read but never modify. All descendants inherit read-only access; leave empty to keep all allowed directories writable.
+- `[tools]` *(legacy `.env`: `ENABLE_WORD_TOOLS`, `ENABLE_PPTX_TOOLS`, `ENABLE_LATEX_TOOLS`, `ENABLE_TYPST_TOOLS`, `ENABLE_LOCAL_AI_TOOLS`, `ENABLE_MENDELEY_TOOLS`)*: boolean switches (`word`, `pptx`, `local_ai`, `latex`, `typst`, `mendeley`) controlling optional tool registration and `.\setup.ps1` extras; see [installation profiles](#installation-profiles).
 
 ### OCR settings
 
@@ -654,7 +695,7 @@ Add any relevant new settings, restart and [verify](#verify-the-connection). Bas
 | --- | --- |
 | `uv` or `git` is unknown | Open a new terminal. Run `Get-Command git, uv`. Verify your user `PATH`. |
 | Missing package or unexpected tool count | Check `.\.venv\Scripts\python.exe --version`, the [profile](#installation-profiles) and `Get-ChildItem Env:ENABLE_*_TOOLS`. Rerun the installer and restart MCP. |
-| Empty roots or denied access | Check absolute paths, semicolons and read-only parents. Call `list_allowed_dirs`. Choose a writable destination for output. |
+| Empty roots or denied access | Check absolute paths in `local.toml` (escaped `\\`, or semicolons in legacy `.env`) and read-only parents. Call `list_allowed_dirs`. Choose a writable destination for output. |
 | Port already in use | Run `Get-NetTCPConnection -LocalPort 8000 -State Listen`. Check for a foreground server or a PM2 instance before starting another. |
 | Local connection refused, 404 or host rejection | Verify the running process, loopback address, port, exact `MCP_PATH` and Host allowlist. Run the [MCP check](#verify-the-connection) instead of browsing to the endpoint. |
 | OCR runs out of memory | Try a single page, reduce batch size or width budget, try the lighter OCR model and review `system_resources`. |
