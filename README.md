@@ -26,13 +26,13 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 | Base | 35 | Every profile. Includes files, Git, PDF text extraction and rendering, images, ZIP, web access, DOI/arXiv lookup, Node, pytest, resources, and jobs. |
 | Local AI | 2 | `ENABLE_LOCAL_AI_TOOLS=true` enables OCR in `read_pdf` and adds `clear_ocr_cache` and `transcribe_audio`. |
 | Word | 3 | `ENABLE_WORD_TOOLS` enables local DOCX reading, editing and creation. |
-| PowerPoint | 3 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading and template editing. |
+| PowerPoint | 4 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading, template editing and slide rendering. |
 | LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
 | Typst | 2 | `ENABLE_TYPST_TOOLS=true` enables sandboxed `.typ` compilation and font discovery using the local `typst` CLI. |
 | Agent Skills | 3 | `ENABLE_SKILLS_TOOLS=true` exposes progressive-disclosure local skills (`~/.agents/skills`) and multi-device usage analytics (`~/.agents/usage/*.jsonl`). |
 | Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 35 tools. The largest profile exposes 58. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`), Typst (`ENABLE_TYPST_TOOLS=false`) and Agent Skills (`ENABLE_SKILLS_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+Base exposes 35 tools. The largest profile exposes 59. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`), Typst (`ENABLE_TYPST_TOOLS=false`) and Agent Skills (`ENABLE_SKILLS_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
 
 ## Setup in two steps
 
@@ -313,13 +313,14 @@ Headings support levels 1–4. Paragraphs support bold, italic and left, center,
 
 ## PowerPoint presentations
 
-The PowerPoint tools use `python-pptx` locally and accept only `.pptx` files (no LibreOffice or PowerPoint COM required). Before reading or editing, the server checks the ZIP package for corruption and limits it to 50 MiB on disk, 3,000 entries and 150 MiB uncompressed.
+The PowerPoint inspection, reading and editing tools use `python-pptx` locally and accept only `.pptx` files (no LibreOffice or PowerPoint COM required). `render_pptx_slides` adds visual slide rendering via headless LibreOffice (`soffice`, configurable via `LIBREOFFICE_BIN` and `PPTX_RENDER_TIMEOUT_SECONDS` in `settings.toml` or `.env`) and PDFium. Before reading, editing or rendering, the server checks the ZIP package for corruption and limits it to 50 MiB on disk, 3,000 entries and 150 MiB uncompressed.
 
-1. Call `inspect_pptx(file_path)` on a template or deck to inspect slide dimensions, layouts, placeholder indices, shape IDs, box sizes and `estimated_max_chars` capacity heuristics.
-2. Call `read_pptx(file_path, slides="1,3-5")` to read text paragraphs with indent levels, table matrices and speaker notes for all slides or a selected range.
-3. Call `edit_pptx(source_path, output_path, operations, confirm=false)` to preview non-destructive edits against a writable copy. Review `operations_summary` and any `overflow_warnings`, then repeat with `confirm=true` to write atomically (`overwrite=true` is required to replace an existing file).
+1. Call `inspect_pptx(file_path, summary_only=true)` on a template to inspect its theme palette/fonts and browse all slides compactly (text slot counts, tables, pictures, charts, and template boilerplate flags), then inspect specific slides with `slides="1,3-5"` to get transformed shape boxes (including grouped shapes), resolved font/fill colors, chart summaries, character/line capacities, and layout audit issues.
+2. Call `read_pptx(file_path, slides="1,3-5", include_runs=false)` to read text paragraphs with indent levels (plus optional inline run styles/baselines/hyperlinks), table matrices, native chart categories/series, and speaker notes.
+3. Call `edit_pptx(source_path, output_path, operations, confirm=false)` to preview non-destructive edits against a writable copy. Use `select_slides` or `duplicate_slide` to pick and duplicate matching template slides while dropping unused template/resource slides, edit content with formatting and smart auto-fit font scaling, review `operations_summary`, `overflow_warnings` and `layout_issues` (`text_overflow`, `text_overlap`, `out_of_bounds`, `template_leftover`), then repeat with `confirm=true` to write atomically (`overwrite=true` is required to replace an existing file).
+4. Call `render_pptx_slides(file_path, slides="1,3-5", output_dir=..., dpi=150, keep_pdf=false)` to convert the deck with an isolated headless LibreOffice profile and render selected slides as `<stem>_slide_<N>.png` via PDFium (clamped to 72–300 DPI, up to 20 slides per call; omitting `slides` renders `1..min(total_slides, max_slides)` with `truncated`/`next_slide` metadata).
 
-Supported `edit_pptx` operations: `add_slide`, `set_text` (preserves template run formatting and enables `normAutofit` when `auto_fit_text=true`), `replace_text` (handles placeholders split across runs), `set_table`, `insert_image` (fits proportionally inside a target shape or bounding box using Pillow), `set_notes`, `delete_slide` and `reorder_slides`.
+Supported `edit_pptx` operations: `select_slides` (cherry-pick, duplicate and reorder slides in one step), `duplicate_slide` (deep-clones shapes, backgrounds, images/rels and notes), `add_slide`, `delete_slide`, `delete_slides`, `reorder_slides`, `set_text` (preserves template run styles, supports inline rich `runs` with bold/italic/underline/color/superscript/subscript/hyperlink plus paragraph/frame layout overrides and active smart auto-fit font scaling down to `min_font_pt`), `add_textbox`, `update_shape` (move/resize in slide space including grouped shapes, fill/line color, rotation), `delete_shape`, `replace_text` (handles placeholders split across runs + auto-fit), `set_table` (with optional cell/table font and alignment controls), `insert_image` (`contain` or `cover` crop via Pillow), `replace_image` (in-place replacement on pictures or masked AutoShapes preserving mask/Z-order with `cover`/`contain`/`stretch` crop), `set_chart_data` (in-place native chart data/title/legend/series-color updates preserving template chart design), `add_chart` (`column_clustered`, `column_stacked`, `bar_clustered`, `bar_stacked`, `line`, `line_markers`, `pie`, `doughnut`, `area`), and `set_notes`.
 
 ## PDF, images and ZIP files
 
@@ -547,6 +548,7 @@ The first four tables list the 35 base tools. Local AI, Word, PowerPoint, Mendel
 | `inspect_pptx` | Inspects slide dimensions, layouts, placeholders, shape boxes and character capacity estimates |
 | `read_pptx` | Reads paragraphs (with indent levels), tables and speaker notes across all or selected slides |
 | `edit_pptx` | Previews or applies non-destructive edits to a `.pptx` copy while preserving template styles and image aspect ratios |
+| `render_pptx_slides` | Renders selected `.pptx` slides as PNG images via headless LibreOffice and PDFium (with optional `keep_pdf=true`) |
 
 ### Mendeley
 
@@ -596,7 +598,7 @@ The first four tables list the 35 base tools. Local AI, Word, PowerPoint, Mendel
 | `tools/mendeley/` | Library operations in `__init__.py`, OAuth client in `client.py`, and read-only manuscript comparison in `audit.py` |
 | `scripts/mendeley_auth.py` | Local browser authorization for Mendeley |
 | `tools/word/` | Word document reads, editing and creation in `docx.py` |
-| `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py` |
+| `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py`; headless LibreOffice + PDFium slide rendering in `render.py` |
 | `tools/latex/` | Compilation and bibliography commands in `compiler.py`, citation audits in `references.py` |
 | `tools/typst/` | Sandboxed Typst compilation and font listing in `compiler.py` |
 | `tools/skills/` | Progressive-disclosure local `.agents/skills` reader and multi-device usage analytics in `manager.py` |

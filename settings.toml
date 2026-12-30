@@ -33,6 +33,10 @@ chktex_ignore_warnings = ""
 bin = ""
 timeout_seconds = 60
 
+[pptx]
+libreoffice_bin = ""
+render_timeout_seconds = 90
+
 [skills]
 dir = ""
 track_usage = true

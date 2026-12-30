@@ -28,8 +28,8 @@ _MODULE_METADATA: tuple[dict[str, Any], ...] = (
     {
         "flag": "ENABLE_PPTX_TOOLS",
         "label": "PowerPoint (PPTX)",
-        "description": "Local slide template inspection, reading, and non-destructive style-preserving editing.",
-        "tool_count": 3,
+        "description": "Local slide template inspection, reading, non-destructive editing, and slide rendering.",
+        "tool_count": 4,
         "requires_sync": True,
     },
     {
@@ -115,13 +115,52 @@ def _locate_typst_binary() -> str | None:
     return shutil.which("typst")
 
 
+def _locate_libreoffice_binary() -> str | None:
+    configured = (config.LIBREOFFICE_BIN or "").strip()
+    if configured:
+        candidate = Path(configured).expanduser()
+        if candidate.is_file():
+            return str(candidate.resolve())
+        if candidate.is_dir():
+            for exe_name in ("soffice.exe", "soffice", "libreoffice"):
+                nested = candidate / exe_name
+                if nested.is_file():
+                    return str(nested.resolve())
+        resolved = shutil.which(configured)
+        if resolved:
+            return resolved
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                candidate = Path(base) / "LibreOffice" / "program" / "soffice.exe"
+                if candidate.is_file():
+                    return str(candidate.resolve())
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            candidate = Path(local_app_data) / "Programs" / "LibreOffice" / "program" / "soffice.exe"
+            if candidate.is_file():
+                return str(candidate.resolve())
+    return None
+
+
 def _module_readiness(flag: str, effective_flags: dict[str, bool]) -> tuple[bool, str]:
     if flag == "ENABLE_WORD_TOOLS":
         ready = find_spec("docx") is not None
         return ready, "python-docx installed" if ready else r"Missing python-docx — run .\setup.ps1"
     if flag == "ENABLE_PPTX_TOOLS":
-        ready = find_spec("pptx") is not None
-        return ready, "python-pptx installed" if ready else r"Missing python-pptx — run .\setup.ps1"
+        if find_spec("pptx") is None:
+            return False, r"Missing python-pptx — run .\setup.ps1"
+        if _locate_libreoffice_binary() is not None:
+            return True, "python-pptx & LibreOffice detected"
+        return (
+            True,
+            "python-pptx installed (LibreOffice not found — render_pptx_slides requires soffice or LIBREOFFICE_BIN)",
+        )
     if flag == "ENABLE_LOCAL_AI_TOOLS":
         has_ocr = find_spec("yomitoku") is not None
         has_whisper = find_spec("faster_whisper") is not None

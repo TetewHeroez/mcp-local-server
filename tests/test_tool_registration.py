@@ -41,7 +41,7 @@ BASE = {
     "fetch_citation",
 }
 WORD = {"read_docx", "edit_docx", "create_docx"}
-PPTX = {"inspect_pptx", "read_pptx", "edit_pptx"}
+PPTX = {"inspect_pptx", "read_pptx", "edit_pptx", "render_pptx_slides"}
 LOCAL_AI = {"transcribe_audio", "clear_ocr_cache"}
 LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
 TYPST = {"compile_typst", "list_typst_fonts"}

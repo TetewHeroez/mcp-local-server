@@ -177,6 +177,10 @@ CHKTEX_IGNORE_WARNINGS = _setting_str(
 )
 TYPST_BIN = _setting_str("typst", "bin", "TYPST_BIN", "")
 TYPST_TIMEOUT_SECONDS = _setting_int("typst", "timeout_seconds", "TYPST_TIMEOUT_SECONDS", 60)
+LIBREOFFICE_BIN = _setting_str("pptx", "libreoffice_bin", "LIBREOFFICE_BIN", "")
+PPTX_RENDER_TIMEOUT_SECONDS = _setting_int(
+    "pptx", "render_timeout_seconds", "PPTX_RENDER_TIMEOUT_SECONDS", 90
+)
 SKILLS_AGENTS_DIR = _setting_str("skills", "dir", "SKILLS_AGENTS_DIR", "")
 SKILLS_TRACK_USAGE = _setting_bool("skills", "track_usage", "SKILLS_TRACK_USAGE", True)
 SKILLS_DEVICE_NAME = _setting_str("skills", "device_name", "SKILLS_DEVICE_NAME", "")

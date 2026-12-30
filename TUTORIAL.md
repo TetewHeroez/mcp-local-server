@@ -117,7 +117,7 @@ notepad local.toml
 | `local.toml` (`[tools]`) / legacy `.env` flag | Missing or blank | Effect |
 | --- | --- | --- |
 | `word` / `ENABLE_WORD_TOOLS` | `true` | Adds `--extra word` for DOCX. `local.toml.example` explicitly sets `false` for a lightweight Base install. |
-| `pptx` / `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading and template editing. |
+| `pptx` / `ENABLE_PPTX_TOOLS` | `false` | Adds `--extra pptx` for local PPTX inspection, reading, template editing, and slide rendering (`render_pptx_slides` also requires LibreOffice/`soffice`). |
 | `local_ai` / `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
 | `latex` / `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
 | `typst` / `ENABLE_TYPST_TOOLS` | `false` | Registers Typst tools using Base packages and the local `typst` CLI. See [Typst CLI](#typst-cli). |
@@ -174,7 +174,7 @@ asyncio.run(check())
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-Expect 35 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, PowerPoint adds 3, LaTeX adds 4, Typst adds 2, local AI adds 2, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
+Expect 35 tools in Base and access modes `read-write` and `read-only` for the example workspace. Word adds 3, PowerPoint adds 4, LaTeX adds 4, Typst adds 2, local AI adds 2, and configured Mendeley adds 6. A change to the count after restarting is a quick check that the intended profile loaded.
 
 ### Connect an MCP client
 
@@ -586,14 +586,14 @@ This restores **all** processes saved by that user. Check `pm2.cmd status` after
 
 Configuration is split across three files:
 
-- **`.env` (gitignored, template: [.env.example](.env.example)):** Secrets, host/port bindings, and machine-specific executable overrides (`TYPST_BIN`).
+- **`.env` (gitignored, template: [.env.example](.env.example)):** Secrets, host/port bindings, and machine-specific executable overrides (`TYPST_BIN`, `LIBREOFFICE_BIN`).
 - **`local.toml` (gitignored, template: [local.toml.example](local.toml.example)):** Non-secret workspace roots (`[workspace]`) and optional module toggles (`[tools]`). Manage directly or via `ui.py`. Both `.env.example` and `local.toml.example` intentionally omit comments to stay minimal; every key is documented below.
 - **[settings.toml](settings.toml) (tracked):** Public runtime defaults shared across machines. Keep credentials, personal paths, and callback secrets out of this file.
 
 Precedence rules:
 
 - **Workspace & tool toggles:** Process environment variables > `local.toml` > legacy `.env` fallback > Python defaults. The server hot-reloads allowed and read-only roots from `local.toml` (falling back to `.env`). Restart the server after changing tool toggles.
-- **OCR, LaTeX, Typst, jobs, and Whisper:** Process environment variables > `.env` > `settings.toml` > Python defaults. Restart after changing these settings.
+- **OCR, LaTeX, Typst, PowerPoint, jobs, and Whisper:** Process environment variables > `.env` > `settings.toml` > Python defaults. Restart after changing these settings.
 
 Use `Get-Content settings.toml` to inspect public defaults.
 
@@ -608,6 +608,7 @@ Use `Get-Content settings.toml` to inspect public defaults.
 - `MENDELEY_REDIRECT_URI`: local OAuth callback URL (`http://127.0.0.1:8585/callback`); must match the redirect URI registered in Mendeley My Apps.
 - `MENDELEY_TOKEN_PATH`: path to the OAuth token file (defaults to `.mendeley_tokens.json`, gitignored and blocked by file tools).
 - `TYPST_BIN`: optional explicit path to the `typst` executable or the directory containing it if not found on `PATH`; leave empty to auto-detect via `PATH`.
+- `LIBREOFFICE_BIN`: optional explicit path to the `soffice` executable or the directory containing it for `render_pptx_slides`; leave empty to auto-detect via `PATH` and standard LibreOffice install paths.
 - `SKILLS_AGENTS_DIR`: optional path to the `.agents` directory containing `skills/` and `usage/`; defaults to `~/.agents`.
 - `SKILLS_DEVICE_NAME`: optional device identifier used for `usage/<device>.jsonl`; defaults to the local hostname.
 
@@ -652,6 +653,11 @@ For the CPU profile, use `OCR_DEVICE=cpu`. For limited RAM, start with `OCR_MAX_
 
 - `TYPST_BIN`: optional explicit path to the `typst` executable (or directory containing it); leave empty to search `PATH`.
 - `TYPST_TIMEOUT_SECONDS`: default Typst compilation timeout in seconds; defaults to `60` (capped at `110` synchronously and `300` with `async_mode=true`).
+
+### PowerPoint settings
+
+- `LIBREOFFICE_BIN`: optional explicit path to the `soffice` executable (or directory containing it) used by `render_pptx_slides`; leave empty to search `PATH` and standard LibreOffice install locations.
+- `PPTX_RENDER_TIMEOUT_SECONDS`: default LibreOffice PDF-conversion timeout in seconds for `render_pptx_slides`; defaults to `90` (capped at `180`).
 
 ### Jobs and Whisper settings
 
