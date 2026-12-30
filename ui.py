@@ -47,6 +47,13 @@ _MODULE_METADATA: tuple[dict[str, Any], ...] = (
         "requires_sync": False,
     },
     {
+        "flag": "ENABLE_SKILLS_TOOLS",
+        "label": "Agent Skills",
+        "description": "Progressive-disclosure reader for ~/.agents/skills with automatic multi-device usage analytics.",
+        "tool_count": 3,
+        "requires_sync": False,
+    },
+    {
         "flag": "ENABLE_LOCAL_AI_TOOLS",
         "label": "Local AI (OCR & Whisper)",
         "description": "YomiToku scanned-PDF OCR worker, OCR cache management, and faster-whisper transcription.",
@@ -141,6 +148,12 @@ def _module_readiness(flag: str, effective_flags: dict[str, bool]) -> tuple[bool
             ready,
             "typst CLI detected" if ready else "typst CLI not found — install or set TYPST_BIN in .env",
         )
+    if flag == "ENABLE_SKILLS_TOOLS":
+        skills_dir = config.skills_agents_dir() / "skills"
+        if skills_dir.is_dir():
+            count = sum(1 for _ in skills_dir.glob("*/SKILL.md"))
+            return True, f"Detected {count} skill(s) in {skills_dir}"
+        return False, f"Skills directory not found: {skills_dir}"
     if flag == "ENABLE_MENDELEY_TOOLS":
         has_creds = all(config.mendeley_credentials())
         if not has_creds:

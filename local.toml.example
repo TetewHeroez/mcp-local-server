@@ -10,4 +10,5 @@ pptx = false
 local_ai = false
 latex = false
 typst = false
+skills = false
 mendeley = true

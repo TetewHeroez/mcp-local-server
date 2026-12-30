@@ -29,9 +29,10 @@ A FastMCP server exposes tools over Streamable HTTP. The client discovers the to
 | PowerPoint | 3 | `ENABLE_PPTX_TOOLS=true` enables local PPTX inspection, reading and template editing. |
 | LaTeX | 4 | `ENABLE_LATEX_TOOLS` enables citation audits, linting, compilation and bibliography processing. |
 | Typst | 2 | `ENABLE_TYPST_TOOLS=true` enables sandboxed `.typ` compilation and font discovery using the local `typst` CLI. |
+| Agent Skills | 3 | `ENABLE_SKILLS_TOOLS=true` exposes progressive-disclosure local skills (`~/.agents/skills`) and multi-device usage analytics (`~/.agents/usage/*.jsonl`). |
 | Mendeley | 6 | Requires Word, `ENABLE_MENDELEY_TOOLS=true` and both client credentials. Local Word editing works without a cloud account. |
 
-Base exposes 35 tools. The largest profile exposes 55. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`) and Typst (`ENABLE_TYPST_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
+Base exposes 35 tools. The largest profile exposes 58. Local AI (`ENABLE_LOCAL_AI_TOOLS=false`), PowerPoint (`ENABLE_PPTX_TOOLS=false`), LaTeX (`ENABLE_LATEX_TOOLS=false`), Typst (`ENABLE_TYPST_TOOLS=false`) and Agent Skills (`ENABLE_SKILLS_TOOLS=false`) default to off. Base starts without PyTorch, YomiToku, faster-whisper or local models. Word defaults to on when its flag is missing. The template explicitly selects Base.
 
 ## Setup in two steps
 
@@ -574,6 +575,14 @@ The first four tables list the 35 base tools. Local AI, Word, PowerPoint, Mendel
 | `compile_typst` | Compiles a `.typ` file to PDF, PNG, or SVG sandboxed to `--root` with structured diagnostics and optional `async_mode` |
 | `list_typst_fonts` | Lists fonts discovered by `typst fonts` with optional substring filtering and result cap |
 
+### Agent Skills
+
+| Tool | Purpose |
+| --- | --- |
+| `list_skills` | Lists local skills from `.agents/skills/*/SKILL.md` with parsed YAML frontmatter descriptions and optional substring filtering |
+| `get_skill` | Reads a skill's `SKILL.md` or relative reference file within the skill folder and logs usage atomically to `.agents/usage/<device>.jsonl` |
+| `skill_usage_report` | Aggregates multi-device usage logs across `.agents/usage/*.jsonl` and lists installed skills with zero usage |
+
 ## Project structure
 
 `server.py` starts the MCP service. The registry in `tools/__init__.py` selects tool groups at startup. The local web UI is a separate process.
@@ -590,6 +599,7 @@ The first four tables list the 35 base tools. Local AI, Word, PowerPoint, Mendel
 | `tools/pptx/` | PowerPoint template inspection, reading and non-destructive editing in `slides.py` |
 | `tools/latex/` | Compilation and bibliography commands in `compiler.py`, citation audits in `references.py` |
 | `tools/typst/` | Sandboxed Typst compilation and font listing in `compiler.py` |
+| `tools/skills/` | Progressive-disclosure local `.agents/skills` reader and multi-device usage analytics in `manager.py` |
 | `tools/citations.py` | Crossref and arXiv metadata lookup and BibTeX previews |
 | `tools/git/` | Local Git operations in `repository.py` |
 | `tools/pdf/` | PDF extraction and rendering in `reader.py`, OCR subprocess in `ocr_worker.py` |

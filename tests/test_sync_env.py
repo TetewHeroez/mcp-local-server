@@ -29,6 +29,7 @@ class SyncEnvTests(unittest.TestCase):
             ('export ENABLE_WORD_TOOLS = "No"# disabled', []),
             ("ENABLE_WORD_TOOLS=OFF\nENABLE_LATEX_TOOLS=on", []),
             ("ENABLE_WORD_TOOLS=OFF\nENABLE_TYPST_TOOLS=on", []),
+            ("ENABLE_WORD_TOOLS=OFF\nENABLE_SKILLS_TOOLS=on", []),
             ("ENABLE_WORD_TOOLS=0\nENABLE_PPTX_TOOLS=true", ["pptx"]),
             ("ENABLE_WORD_TOOLS=true\nENABLE_PPTX_TOOLS=1", ["word", "pptx"]),
             ("ENABLE_WORD_TOOLS=0\nENABLE_LOCAL_AI_TOOLS=1", ["ai"]),
@@ -68,6 +69,7 @@ class SyncEnvTests(unittest.TestCase):
         self.assertIn("uv sync --extra word", output)
         self.assertIn("uv cache prune", output)
         self.assertIn("ENABLE_TYPST_TOOLS=false", output)
+        self.assertIn("ENABLE_SKILLS_TOOLS=false", output)
         self.assertIn("ENABLE_LOCAL_AI_TOOLS=false", output)
         self.assertNotIn("private-fixture", output)
 

@@ -177,6 +177,39 @@ CHKTEX_IGNORE_WARNINGS = _setting_str(
 )
 TYPST_BIN = _setting_str("typst", "bin", "TYPST_BIN", "")
 TYPST_TIMEOUT_SECONDS = _setting_int("typst", "timeout_seconds", "TYPST_TIMEOUT_SECONDS", 60)
+SKILLS_AGENTS_DIR = _setting_str("skills", "dir", "SKILLS_AGENTS_DIR", "")
+SKILLS_TRACK_USAGE = _setting_bool("skills", "track_usage", "SKILLS_TRACK_USAGE", True)
+SKILLS_DEVICE_NAME = _setting_str("skills", "device_name", "SKILLS_DEVICE_NAME", "")
+SKILLS_MAX_CHARS = _setting_int("skills", "max_chars", "SKILLS_MAX_CHARS", 40000)
+
+
+def skills_agents_dir() -> Path:
+    raw = os.getenv("SKILLS_AGENTS_DIR")
+    value = raw.strip() if raw is not None else SKILLS_AGENTS_DIR
+    if value:
+        return Path(value).expanduser().resolve()
+    return (Path.home() / ".agents").resolve()
+
+
+def skills_track_usage() -> bool:
+    raw = os.getenv("SKILLS_TRACK_USAGE")
+    if raw is not None:
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return SKILLS_TRACK_USAGE
+
+
+def skills_device_name() -> str:
+    raw = os.getenv("SKILLS_DEVICE_NAME")
+    return raw.strip() if raw is not None else SKILLS_DEVICE_NAME
+
+
+def skills_max_chars() -> int:
+    raw = os.getenv("SKILLS_MAX_CHARS")
+    if raw is not None and raw.strip():
+        return int(raw.strip())
+    return SKILLS_MAX_CHARS
+
+
 JOBS_DIR = BASE_DIR / ".jobs"
 JOB_MAX_CONCURRENT = _setting_int("jobs", "max_concurrent", "JOB_MAX_CONCURRENT", 1)
 JOB_TTL_HOURS = _setting_float("jobs", "ttl_hours", "JOB_TTL_HOURS", 24.0)

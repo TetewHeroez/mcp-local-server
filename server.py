@@ -15,8 +15,20 @@ from tools import register_tools
 from tools.system.jobs import get_job_manager
 
 _CLEANUP_INTERVAL_SECONDS = 6 * 3600
+_SKILLS_INSTRUCTIONS = (
+    "For specialized tasks (math proofs, LaTeX/Typst proofreading, BibTeX/citation checks, "
+    "UI/UX design, or prose editing), call list_skills() first to check available local skills, "
+    "then call get_skill(name) for any matching skill and follow its instructions."
+)
 
-mcp = FastMCP(SERVER_NAME)
+
+def _server_instructions() -> str | None:
+    if tool_enabled("ENABLE_SKILLS_TOOLS"):
+        return _SKILLS_INSTRUCTIONS
+    return None
+
+
+mcp = FastMCP(SERVER_NAME, instructions=_server_instructions())
 register_tools(mcp)
 
 

@@ -22,6 +22,7 @@ def register_tools(mcp: FastMCP) -> None:
     pptx_enabled = tool_enabled("ENABLE_PPTX_TOOLS")
     latex_enabled = tool_enabled("ENABLE_LATEX_TOOLS")
     typst_enabled = tool_enabled("ENABLE_TYPST_TOOLS")
+    skills_enabled = tool_enabled("ENABLE_SKILLS_TOOLS")
     local_ai_enabled = tool_enabled("ENABLE_LOCAL_AI_TOOLS")
     mendeley_enabled = tool_enabled("ENABLE_MENDELEY_TOOLS") and all(mendeley_credentials())
     if word_enabled:
@@ -48,6 +49,8 @@ def register_tools(mcp: FastMCP) -> None:
         from tools.latex.compiler import register_latex_tools
     if typst_enabled:
         from tools.typst.compiler import register_typst_tools
+    if skills_enabled:
+        from tools.skills.manager import register_skills_tools
 
     register_file_tools(mcp)
     register_search_tools(mcp)
@@ -68,6 +71,8 @@ def register_tools(mcp: FastMCP) -> None:
         register_latex_tools(mcp)
     if typst_enabled:
         register_typst_tools(mcp)
+    if skills_enabled:
+        register_skills_tools(mcp)
     register_node_cmd_tools(mcp)
     register_pytest_tools(mcp)
     register_git_tools(mcp)

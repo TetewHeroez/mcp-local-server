@@ -95,6 +95,7 @@ class LocalTomlAndUiTests(unittest.TestCase):
             "ENABLE_LOCAL_AI_TOOLS",
             "ENABLE_LATEX_TOOLS",
             "ENABLE_TYPST_TOOLS",
+            "ENABLE_SKILLS_TOOLS",
             "ENABLE_MENDELEY_TOOLS",
             "MENDELEY_CLIENT_ID",
             "MENDELEY_CLIENT_SECRET",
@@ -198,9 +199,10 @@ class LocalTomlAndUiTests(unittest.TestCase):
         self.assertNotIn("secret-client-id-123", raw_body)
         self.assertNotIn("top-secret-value-999", raw_body)
         get_data = json.loads(raw_body)
-        self.assertEqual(len(get_data["modules"]), 6)
+        self.assertEqual(len(get_data["modules"]), 7)
         self.assertTrue(get_data["flags"]["ENABLE_LATEX_TOOLS"])
         self.assertFalse(get_data["flags"]["ENABLE_TYPST_TOOLS"])
+        self.assertFalse(get_data["flags"]["ENABLE_SKILLS_TOOLS"])
 
         # Reject unknown flag and non-boolean values
         bad_key = asyncio.run(

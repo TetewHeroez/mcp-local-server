@@ -10,7 +10,7 @@ Compact architecture and workflow guide for coding agents working in this repo.
 - `install.py` — Legacy `pip` installer sharing the same `local.toml`/`.env` flags.
 - `tools/__init__.py` — Conditional lazy registration of optional tool modules.
 - `tools/shared/safe_io.py` — `checked_path`, `check_output`, `atomic_output`, Windows reserved-name and symlink checks.
-- `tools/` packages: `filesystem/`, `git/`, `latex/`, `media/`, `mendeley/`, `pdf/`, `pptx/`, `shared/`, `system/`, `typst/`, `web/`, `word/`, plus `citations.py` (Base `fetch_citation`).
+- `tools/` packages: `filesystem/`, `git/`, `latex/`, `media/`, `mendeley/`, `pdf/`, `pptx/`, `shared/`, `skills/`, `system/`, `typst/`, `web/`, `word/`, plus `citations.py` (Base `fetch_citation`).
 - `tests/` — `unittest` / `pytest` suites (one file per domain).
 
 ## 2. Security Invariants (Never Weaken)

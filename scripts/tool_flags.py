@@ -16,6 +16,7 @@ DEFAULTS = {
     "ENABLE_LOCAL_AI_TOOLS": False,
     "ENABLE_LATEX_TOOLS": False,
     "ENABLE_TYPST_TOOLS": False,
+    "ENABLE_SKILLS_TOOLS": False,
     "ENABLE_MENDELEY_TOOLS": True,
 }
 
@@ -25,6 +26,7 @@ FLAG_TO_TOML_KEY = {
     "ENABLE_LOCAL_AI_TOOLS": "local_ai",
     "ENABLE_LATEX_TOOLS": "latex",
     "ENABLE_TYPST_TOOLS": "typst",
+    "ENABLE_SKILLS_TOOLS": "skills",
     "ENABLE_MENDELEY_TOOLS": "mendeley",
 }
 

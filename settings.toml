@@ -33,6 +33,12 @@ chktex_ignore_warnings = ""
 bin = ""
 timeout_seconds = 60
 
+[skills]
+dir = ""
+track_usage = true
+device_name = ""
+max_chars = 40000
+
 [jobs]
 max_concurrent = 1
 ttl_hours = 24

@@ -121,6 +121,7 @@ notepad local.toml
 | `local_ai` / `ENABLE_LOCAL_AI_TOOLS` | `false` | Adds `--extra ai` for OCR and audio. |
 | `latex` / `ENABLE_LATEX_TOOLS` | `false` | Registers LaTeX tools using Base packages. See [external executables](#latex-executables). |
 | `typst` / `ENABLE_TYPST_TOOLS` | `false` | Registers Typst tools using Base packages and the local `typst` CLI. See [Typst CLI](#typst-cli). |
+| `skills` / `ENABLE_SKILLS_TOOLS` | `false` | Registers Agent Skills tools (`list_skills`, `get_skill`, `skill_usage_report`) using Base packages and `~/.agents`. |
 | `mendeley` / `ENABLE_MENDELEY_TOOLS` | `true` | Requires Word and both client credentials. See [authorization](#mendeley-authorization). |
 
 Precedence for tool toggles is: **process environment variables > `local.toml` > `.env` > built-in defaults**. In `.env`, use `1/0`, `true/false`, `yes/no` or `on/off`. In `local.toml`, use native TOML booleans (`true` / `false`).
@@ -607,12 +608,14 @@ Use `Get-Content settings.toml` to inspect public defaults.
 - `MENDELEY_REDIRECT_URI`: local OAuth callback URL (`http://127.0.0.1:8585/callback`); must match the redirect URI registered in Mendeley My Apps.
 - `MENDELEY_TOKEN_PATH`: path to the OAuth token file (defaults to `.mendeley_tokens.json`, gitignored and blocked by file tools).
 - `TYPST_BIN`: optional explicit path to the `typst` executable or the directory containing it if not found on `PATH`; leave empty to auto-detect via `PATH`.
+- `SKILLS_AGENTS_DIR`: optional path to the `.agents` directory containing `skills/` and `usage/`; defaults to `~/.agents`.
+- `SKILLS_DEVICE_NAME`: optional device identifier used for `usage/<device>.jsonl`; defaults to the local hostname.
 
 ### `local.toml` settings (workspace roots and module toggles)
 
 - `[workspace].allowed_dirs` *(legacy `.env`: `ALLOWED_DIRS`, `;`-separated)*: one or more existing absolute directory paths the server may access.
 - `[workspace].read_only_dirs` *(legacy `.env`: `READ_ONLY_DIRS`, `;`-separated)*: optional subset of allowed directories that MCP tools may read but never modify. All descendants inherit read-only access; leave empty to keep all allowed directories writable.
-- `[tools]` *(legacy `.env`: `ENABLE_WORD_TOOLS`, `ENABLE_PPTX_TOOLS`, `ENABLE_LATEX_TOOLS`, `ENABLE_TYPST_TOOLS`, `ENABLE_LOCAL_AI_TOOLS`, `ENABLE_MENDELEY_TOOLS`)*: boolean switches (`word`, `pptx`, `local_ai`, `latex`, `typst`, `mendeley`) controlling optional tool registration and `.\setup.ps1` extras; see [installation profiles](#installation-profiles).
+- `[tools]` *(legacy `.env`: `ENABLE_WORD_TOOLS`, `ENABLE_PPTX_TOOLS`, `ENABLE_LATEX_TOOLS`, `ENABLE_TYPST_TOOLS`, `ENABLE_SKILLS_TOOLS`, `ENABLE_LOCAL_AI_TOOLS`, `ENABLE_MENDELEY_TOOLS`)*: boolean switches (`word`, `pptx`, `local_ai`, `latex`, `typst`, `skills`, `mendeley`) controlling optional tool registration and `.\setup.ps1` extras; see [installation profiles](#installation-profiles).
 
 ### OCR settings
 

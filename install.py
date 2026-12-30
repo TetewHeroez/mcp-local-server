@@ -22,6 +22,7 @@ def main() -> None:
     pptx = tool_enabled("ENABLE_PPTX_TOOLS")
     latex = tool_enabled("ENABLE_LATEX_TOOLS")
     typst = tool_enabled("ENABLE_TYPST_TOOLS")
+    skills = tool_enabled("ENABLE_SKILLS_TOOLS")
     local_ai = tool_enabled("ENABLE_LOCAL_AI_TOOLS")
     tool_enabled("ENABLE_MENDELEY_TOOLS")
     requirements = ["requirements-word.txt" if word else "requirements-base.txt"]
@@ -34,7 +35,7 @@ def main() -> None:
             requirements.append("requirements-ai.txt")
 
     print(
-        f"Word={word}, PPTX={pptx}, LaTeX={latex}, Typst={typst}, Local AI={local_ai}. "
+        f"Word={word}, PPTX={pptx}, LaTeX={latex}, Typst={typst}, Skills={skills}, Local AI={local_ai}. "
         f"Installing {', '.join(requirements)}",
         flush=True,
     )

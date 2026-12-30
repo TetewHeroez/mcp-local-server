@@ -45,6 +45,7 @@ PPTX = {"inspect_pptx", "read_pptx", "edit_pptx"}
 LOCAL_AI = {"transcribe_audio", "clear_ocr_cache"}
 LATEX = {"compile_latex", "check_latex", "run_bib", "check_bib_refs"}
 TYPST = {"compile_typst", "list_typst_fonts"}
+SKILLS = {"list_skills", "get_skill", "skill_usage_report"}
 MENDELEY = {
     "mendeley_list_folders", "mendeley_create_folder", "mendeley_search_library",
     "mendeley_add_document", "mendeley_update_document", "mendeley_audit_docx",
@@ -62,6 +63,7 @@ class ToolRegistrationTests(unittest.TestCase):
         os.environ.pop("ENABLE_MENDELEY_TOOLS", None)
         os.environ.pop("ENABLE_LATEX_TOOLS", None)
         os.environ.pop("ENABLE_TYPST_TOOLS", None)
+        os.environ.pop("ENABLE_SKILLS_TOOLS", None)
         os.environ.pop("ENABLE_LOCAL_AI_TOOLS", None)
         os.environ.pop("MENDELEY_CLIENT_ID", None)
         os.environ.pop("MENDELEY_CLIENT_SECRET", None)
@@ -132,6 +134,7 @@ class ToolRegistrationTests(unittest.TestCase):
             ("ENABLE_WORD_TOOLS=' Yes '", "requirements-word.txt", BASE | WORD),
             ("ENABLE_WORD_TOOLS=off\nENABLE_LATEX_TOOLS=ON", "requirements-base.txt", BASE | LATEX),
             ("ENABLE_WORD_TOOLS=off\nENABLE_TYPST_TOOLS=ON", "requirements-base.txt", BASE | TYPST),
+            ("ENABLE_WORD_TOOLS=off\nENABLE_SKILLS_TOOLS=ON", "requirements-base.txt", BASE | SKILLS),
             ("ENABLE_WORD_TOOLS=1\nENABLE_LATEX_TOOLS=true", "requirements-word.txt", BASE | WORD | LATEX),
             ("ENABLE_WORD_TOOLS=0\nENABLE_PPTX_TOOLS=true", "requirements-base.txt -r requirements-pptx.txt", BASE | PPTX),
             ("ENABLE_WORD_TOOLS=1\nENABLE_PPTX_TOOLS=true", "requirements-word.txt -r requirements-pptx.txt", BASE | WORD | PPTX),
@@ -195,10 +198,11 @@ class ToolRegistrationTests(unittest.TestCase):
                     ENABLE_WORD_TOOLS=value,
                     ENABLE_LATEX_TOOLS=value,
                     ENABLE_TYPST_TOOLS=value,
+                    ENABLE_SKILLS_TOOLS=value,
                     ENABLE_LOCAL_AI_TOOLS=value,
                 )
                 enabled = value.strip().lower() in {"1", "true", "yes", "on"}
-                expected = BASE | WORD | LATEX | TYPST | LOCAL_AI if enabled else BASE
+                expected = BASE | WORD | LATEX | TYPST | SKILLS | LOCAL_AI if enabled else BASE
                 self.assertEqual(self.registered(), expected | WORD if not value.strip() else expected)
 
     @patch("install.find_spec", return_value=object())
@@ -208,6 +212,7 @@ class ToolRegistrationTests(unittest.TestCase):
             "ENABLE_PPTX_TOOLS",
             "ENABLE_LATEX_TOOLS",
             "ENABLE_TYPST_TOOLS",
+            "ENABLE_SKILLS_TOOLS",
             "ENABLE_LOCAL_AI_TOOLS",
             "ENABLE_MENDELEY_TOOLS",
         ):
@@ -238,6 +243,7 @@ class ToolRegistrationTests(unittest.TestCase):
         os.environ.update(
             ENABLE_LATEX_TOOLS="true",
             ENABLE_TYPST_TOOLS="true",
+            ENABLE_SKILLS_TOOLS="true",
             ENABLE_LOCAL_AI_TOOLS="true",
             ENABLE_WORD_TOOLS="true" if find_spec("docx") is not None else "false",
             ENABLE_PPTX_TOOLS="true" if find_spec("pptx") is not None else "false",
@@ -268,6 +274,9 @@ class ToolRegistrationTests(unittest.TestCase):
             "git_status",
             "check_latex",
             "list_typst_fonts",
+            "list_skills",
+            "get_skill",
+            "skill_usage_report",
             "job_status",
         ):
             self.assertTrue(registry.annotations[ro_local]["readOnlyHint"])
@@ -288,6 +297,7 @@ class ToolRegistrationTests(unittest.TestCase):
             ENABLE_PPTX_TOOLS="false",
             ENABLE_LATEX_TOOLS="true",
             ENABLE_TYPST_TOOLS="true",
+            ENABLE_SKILLS_TOOLS="true",
             ENABLE_LOCAL_AI_TOOLS="true",
         )
         server = FastMCP("test-annotations")
